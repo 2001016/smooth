@@ -23,6 +23,15 @@ pub fn fold(c: char) -> char {
 
 /// Higher is better; `None` when `query` does not match. Every query word must match somewhere.
 pub fn score(query: &str, name: &str) -> Option<i32> {
+    rank(query, name, true)
+}
+
+/// Preserve text-only matching for commands that can end a Windows session.
+pub fn text_score(query: &str, name: &str) -> Option<i32> {
+    rank(query, name, false)
+}
+
+fn rank(query: &str, name: &str, pinyin: bool) -> Option<i32> {
     let name: Vec<char> = name.chars().collect();
     let low: Vec<char> = name.iter().map(|&c| fold(c)).collect();
     let start = |i: usize| i == 0 || !low[i - 1].is_alphanumeric() || (name[i].is_uppercase() && name[i - 1].is_lowercase()) || (low[i].is_ascii_digit() && !low[i - 1].is_ascii_digit());
@@ -34,7 +43,7 @@ pub fn score(query: &str, name: &str) -> Option<i32> {
         any = true;
         let q: Vec<char> = word.chars().map(fold).collect();
         let direct = word_score(&q, &low, &start);
-        let py = if q.len() <= 128 && q.iter().any(char::is_ascii_alphabetic) {
+        let py = if pinyin && q.len() <= 128 && q.iter().any(char::is_ascii_alphabetic) {
             let readings = units.get_or_init(|| pinyin_units(&name, &low, &start));
             readings.as_deref().and_then(|u| pinyin_word_score(&q, u))
         } else {

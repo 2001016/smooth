@@ -94,6 +94,12 @@ pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     h
 }
 
+fn command_score(q: &str, label: &str, english: &str, act: &Act) -> Option<i32> {
+    // Session commands run immediately on Enter. Never add pronunciation aliases to them.
+    let score = if matches!(act, Act::Session(_)) { search::text_score } else { search::score };
+    score(q, label).max(score(q, english))
+}
+
 /// Everything that can be answered at once. Files arrive later, from `file_hit`.
 pub fn results(st: &State, query: &str) -> Vec<Hit> {
     let q = query.trim();
@@ -138,7 +144,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         if name == "Weather" && st.weather.is_none() {
             continue;
         }
-        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
+        if let Some(s) = command_score(q, tr(name), name, &act) {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
@@ -184,6 +190,21 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
+    }
+    #[test]
+    fn session_commands_do_not_gain_pinyin_aliases() {
+        for (abbr, label, english, session) in [
+            ("gj", "关机", "Shut down", Session::ShutDown),
+            ("cq", "重启", "Restart", Session::Restart),
+            ("zx", "注销", "Sign out", Session::SignOut),
+            ("sd", "锁定", "Lock", Session::Lock),
+            ("sm", "睡眠", "Sleep", Session::Sleep),
+        ] {
+            let score = |q| command_score(q, label, english, &Act::Session(session));
+            assert_eq!(score(abbr), None);
+            assert!(score(label).is_some() && score(english).is_some());
+        }
+        assert!(command_score("sz", "设置", "Settings", &Act::Open(What::Settings(Page::General))).is_some());
     }
     #[test]
     fn the_obvious_answer_comes_first() {
