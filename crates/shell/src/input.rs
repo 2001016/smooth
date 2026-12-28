@@ -1040,13 +1040,16 @@ impl App {
     }
 
     pub fn super_search(&mut self) {
+        self.show_file_search(false);
+    }
+    pub fn show_file_search(&mut self, edit: bool) {
         if !self.st.cfg.search.files || !self.st.cfg.search.super_search {
             return;
         }
         if self.panel().is_some() {
             self.close(false);
         }
-        if self.file_search.show(self.st.cfg.search.recent).is_err() {
+        if self.file_search.show(&self.st.cfg.search, edit, self.link.clone()).is_err() {
             self.say("Smooth Search", "请将 Smooth.Search.exe 与 smooth.exe 放在同一个目录。");
         }
     }
@@ -1073,6 +1076,7 @@ impl App {
         match k {
             Key::Win => toggle(self, What::Start, true),
             Key::Search => toggle(self, What::Start, false),
+            Key::FileSearch => self.super_search(),
             Key::Clips => toggle(self, What::Clips, false),
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),

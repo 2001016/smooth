@@ -312,10 +312,15 @@ fn rows(l: &mut List, p: Page) {
                 let zh = smooth_core::i18n::tag().starts_with("zh");
                 l.toggle(
                     if zh { "超级搜索" } else { "Super Search" },
-                    if zh { "Alt + 空格 或双击普通胶囊打开文件搜索，需开启搜索文件" } else { "Alt + Space or double-click the idle pill. Requires Find files." },
+                    if zh { "双击普通胶囊或使用全局快捷键，需开启搜索文件" } else { "Double-click the idle pill or use the global shortcut. Requires Find files." },
                     cfg.search.super_search,
                     |c| c.search.super_search ^= true,
                 );
+                if cfg.search.files && cfg.search.super_search {
+                    let key = &cfg.search.super_shortcut;
+                    let disabled = if zh { "未启用" } else { "Disabled" };
+                    l.button(if zh { "超级搜索快捷键" } else { "Super Search shortcut" }, if key.is_empty() { disabled } else { key }, if zh { "修改" } else { "Change" }, Act::EditFileShortcut);
+                }
             }
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);

@@ -60,6 +60,7 @@
    <DockPanel x:Name="Header" Margin="26,8,24,0" Background="Transparent">
     <TextBlock Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="26" Foreground="{StaticResource Mint}" VerticalAlignment="Center" Margin="0,0,18,0"/>
     <Button x:Name="Exit" DockPanel.Dock="Right" Content="Esc" VerticalAlignment="Center" Padding="10,5" ToolTip="关闭搜索"/>
+    <Button x:Name="Shortcut" DockPanel.Dock="Right" VerticalAlignment="Center" Content="快捷键   Ctrl + F" Padding="12,6" Margin="0,0,10,0" Foreground="{StaticResource Mint}" ToolTip="修改超级搜索的全局快捷键"/>
     <TextBlock DockPanel.Dock="Right" Text="Smooth    /    超级搜索" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Dim}" VerticalAlignment="Center" Margin="16,0,16,0"/>
     <Button x:Name="Clear" DockPanel.Dock="Right" Content="&#xE711;" FontFamily="Segoe MDL2 Assets" Background="Transparent" Visibility="Collapsed" VerticalAlignment="Center" ToolTip="清空输入"/>
     <Grid>
@@ -137,5 +138,29 @@
     </DockPanel>
    </Border>
   </Grid>
+ </Border>
+ <Border x:Name="Editor" Visibility="Collapsed" Background="#B408111F" CornerRadius="18">
+  <Border Background="#1B2B3A" BorderBrush="#4763828E" BorderThickness="1" Width="494" CornerRadius="17" Padding="25" VerticalAlignment="Center" HorizontalAlignment="Center">
+   <StackPanel>
+    <DockPanel>
+     <Button x:Name="CancelKey" DockPanel.Dock="Right" Content="取消" Padding="12,6"/>
+     <TextBlock Text="超级搜索快捷键" FontWeight="SemiBold" FontSize="20" VerticalAlignment="Center"/>
+    </DockPanel>
+    <TextBlock Foreground="{StaticResource Dim}" Text="直接按下新组合键，或从下方选择。按 Esc 取消。" Margin="0,12,0,16"/>
+    <Border Background="#14202D" BorderBrush="#568FBEAA" BorderThickness="1" CornerRadius="11" Padding="12,20">
+     <TextBlock x:Name="Choice" HorizontalAlignment="Center" FontWeight="SemiBold" FontSize="24" Foreground="{StaticResource Mint}"/>
+    </Border>
+    <UniformGrid Columns="3" Margin="0,14,0,0">
+     <Button x:Name="DefaultKey" Content="Ctrl + F" Margin="0,0,5,0"/>
+     <Button x:Name="ExtraKey" Content="Ctrl + Shift + F" Margin="3,0,3,0"/>
+     <Button x:Name="OldKey" Content="Alt + 空格" Margin="5,0,0,0"/>
+    </UniformGrid>
+    <TextBlock x:Name="KeyNote" Margin="0,14,0,16" MinHeight="46" TextWrapping="Wrap" Foreground="{StaticResource Dim}" LineHeight="22"/>
+    <DockPanel>
+     <Button x:Name="SaveKey" DockPanel.Dock="Right" Content="保存快捷键" FontWeight="SemiBold" Padding="20,9" Background="{StaticResource Mint}" Foreground="#122C2A"/>
+     <Button x:Name="NoKey" Content="关闭快捷键" HorizontalAlignment="Left"/>
+    </DockPanel>
+   </StackPanel>
+  </Border>
  </Border>
 </Grid>

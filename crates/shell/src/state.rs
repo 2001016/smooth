@@ -226,6 +226,7 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    EditFileShortcut,
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,

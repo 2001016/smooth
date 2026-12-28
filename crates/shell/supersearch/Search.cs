@@ -74,6 +74,9 @@ namespace SmoothSearch
         int category, sort, seq, previewId, page, pages, limit = 100;
         bool zoom, dragging, ready, inFlight, queued, reset;
         string status = "";
+        string shortcut = "Ctrl+F", choice = "";
+        bool pendingKey;
+        bool Editing { get { return Get<Border>("Editor").Visibility == Visibility.Visible; } }
         Point start;
         Row pressed;
         Row Current { get { return results.SelectedItem as Row; } }
@@ -135,7 +138,7 @@ namespace SmoothSearch
             };
             Get<DockPanel>("Header").MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) {
                 if (e.LeftButton == MouseButtonState.Pressed && !(e.OriginalSource is System.Windows.Controls.Primitives.TextBoxBase)
-                    && !query.IsMouseOver && !Btn("Clear").IsMouseOver && !Btn("Exit").IsMouseOver) DragMove();
+                    && !query.IsMouseOver && !Btn("Clear").IsMouseOver && !Btn("Exit").IsMouseOver && !Btn("Shortcut").IsMouseOver) DragMove();
             };
             foreach (var title in new[] { "全部", "文件", "文件夹", "Excel", "Word", "PDF", "图片" }) {
                 int index = tabs.Count;
@@ -155,6 +158,13 @@ namespace SmoothSearch
             }
             Btn("Sort").Click += delegate { menu.IsOpen = true; };
             Btn("Exit").Click += delegate { Dismiss(); };
+            Btn("Shortcut").Click += delegate { EditShortcut(); };
+            Btn("CancelKey").Click += delegate { EndEdit(); };
+            Btn("DefaultKey").Click += delegate { Choose("Ctrl+F"); };
+            Btn("ExtraKey").Click += delegate { Choose("Ctrl+Shift+F"); };
+            Btn("OldKey").Click += delegate { Choose("Alt+Space"); };
+            Btn("NoKey").Click += delegate { Choose(""); };
+            Btn("SaveKey").Click += delegate { SaveShortcut(); };
             Btn("Clear").Click += delegate { query.Clear(); query.Focus(); };
             Btn("Forget").Click += delegate {
                 Try(delegate { Files.ClearHistory(); Change(); Toast("已清除本应用的使用记录，保留系统最近项目"); });
@@ -186,6 +196,68 @@ namespace SmoothSearch
             restore.Tick += delegate { restore.Stop(); Label("Status").Text = status; };
         }
 
+        static string ShortcutName(string chord)
+        {
+            return String.IsNullOrEmpty(chord) ? "已关闭" : chord.Replace("+"," + ").Replace("Space","空格");
+        }
+        void SetShortcut(string chord)
+        {
+            shortcut = chord;
+            Btn("Shortcut").Content = "快捷键   " + ShortcutName(chord);
+        }
+        void EditShortcut()
+        {
+            Get<Border>("Editor").Visibility = Visibility.Visible;
+            query.IsEnabled = false;
+            Keyboard.Focus(this);
+            Choose(shortcut);
+        }
+        void EndEdit()
+        {
+            Get<Border>("Editor").Visibility = Visibility.Collapsed;
+            query.IsEnabled = true;
+            if (IsVisible) query.Focus();
+        }
+        void Choose(string chord)
+        {
+            if (pendingKey) return;
+            choice = chord;
+            Label("Choice").Text = ShortcutName(chord);
+            Label("KeyNote").Text = chord == "Ctrl+F"
+                ? "这是全局快捷键。启用后，浏览器和 Office 里的 Ctrl + F 将打开超级搜索。"
+                : chord == "" ? "关闭后，仍可双击普通胶囊打开搜索。" : "保存后立即在全局生效。支持 Ctrl 或 Alt 搭配字母、数字、空格或 F1–F11，也可加 Shift。";
+            Btn("SaveKey").IsEnabled = true;
+        }
+        void SaveShortcut()
+        {
+            if (pendingKey || !Btn("SaveKey").IsEnabled) return;
+            pendingKey = true;
+            Btn("SaveKey").IsEnabled = false;
+            Label("KeyNote").Text = "正在保存…";
+            try { output.WriteLine(json.Serialize(new { shortcut = choice })); }
+            catch (IOException) { pendingKey = false; Label("KeyNote").Text = "连接已断开，请重新打开窗口。"; }
+        }
+        void RecordKey(KeyEventArgs e)
+        {
+            e.Handled = true;
+            if (pendingKey || e.IsRepeat) return;
+            Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (key == Key.Escape) { EndEdit(); return; }
+            if (key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None) { SaveShortcut(); return; }
+            int vk = KeyInterop.VirtualKeyFromKey(key);
+            var held = Keyboard.Modifiers;
+            if (vk >= 160 && vk <= 165) return;
+            bool ctrl = (held & ModifierKeys.Control) != 0, alt = (held & ModifierKeys.Alt) != 0;
+            bool shift = (held & ModifierKeys.Shift) != 0;
+            string name = (vk >= 65 && vk <= 90 || vk >= 48 && vk <= 57) ? ((char)vk).ToString() :
+                          vk == 32 ? "Space" : vk >= 112 && vk <= 122 ? "F" + (vk-111) : "";
+            if ((!ctrl && !alt) || (held & ModifierKeys.Windows) != 0 || name == "" || (!ctrl && !shift && name == "F4")) {
+                Label("KeyNote").Text = "请按 Ctrl 或 Alt 搭配字母、数字、空格或 F1–F11，可加 Shift。保留系统组合键 Alt + F4。";
+                Btn("SaveKey").IsEnabled = false;
+                return;
+            }
+            Choose((ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + name);
+        }
         void Connect()
         {
             // Only the parent Smooth process can send results over this inherited pipe.
@@ -231,6 +303,7 @@ namespace SmoothSearch
         {
             ready = false;
             Hide();
+            EndEdit();
             seq++; previewId++;
             typing.Stop(); selection.Stop(); restore.Stop();
             queued = false;
@@ -313,7 +386,26 @@ namespace SmoothSearch
         }
         void Receive(Dictionary<string,object> data)
         {
-            if (data.ContainsKey("show")) { Present((bool)data["recent"]); return; }
+            if (data.ContainsKey("saved")) {
+                pendingKey = false;
+                SetShortcut((string)data["saved"]);
+                string error = (string)data["error"];
+                if (error.Length > 0) {
+                    Label("KeyNote").Text = error;
+                    Btn("SaveKey").IsEnabled = true;
+                } else if (Editing) {
+                    EndEdit();
+                    Toast("快捷键已保存");
+                }
+                return;
+            }
+            if (data.ContainsKey("show")) {
+                SetShortcut((string)data["shortcut"]);
+                if (Editing && IsVisible) { Choose(shortcut); return; }
+                Present((bool)data["recent"]);
+                if ((bool)data["edit"]) EditShortcut();
+                return;
+            }
             inFlight = false;
             if (queued) { queued = false; StartQuery(); return; }
             if (Convert.ToInt32(data["seq"]) != seq) return;
@@ -508,6 +600,7 @@ namespace SmoothSearch
         }
         void Keys(object sender, KeyEventArgs e)
         {
+            if (Editing) { RecordKey(e); return; }
             if (e.Key == Key.ImeProcessed || e.Key == Key.DeadCharProcessed) return;
             bool ctrl = Keyboard.Modifiers == ModifierKeys.Control;
             if (ctrl && e.Key == Key.C && query.SelectionLength == 0) Copy();

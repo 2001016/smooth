@@ -18,8 +18,13 @@ pub struct Search {
     pipe: Option<(u32, Sender<String>)>,
 }
 impl Search {
-    pub fn show(&mut self, recent: bool) -> std::io::Result<()> {
-        let show = json!({"show":true, "recent":recent}).to_string();
+    pub fn reply(&self, shortcut: &str, error: &str) {
+        if let Some((_, pipe)) = &self.pipe {
+            let _ = pipe.send(json!({"saved":shortcut,"error":error}).to_string());
+        }
+    }
+    pub fn show(&mut self, cfg: &smooth_core::config::SearchCfg, edit: bool, link: crate::jobs::Link) -> std::io::Result<()> {
+        let show = json!({"show":true,"recent":cfg.recent,"shortcut":cfg.super_shortcut,"edit":edit}).to_string();
         if let Some((pid, pipe)) = &self.pipe {
             let _ = unsafe { AllowSetForegroundWindow(*pid) };
             if pipe.send(show.clone()).is_ok() {
@@ -46,6 +51,10 @@ impl Search {
             let init = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
             for line in BufReader::new(output).lines().map_while(Result::ok) {
                 let Ok(data) = serde_json::from_str::<Value>(&line) else { continue };
+                if let Some(key) = data["shortcut"].as_str() {
+                    link.send(crate::jobs::Msg::FileShortcut(key.to_owned()));
+                    continue;
+                }
                 let Some((seq, q, category, sort, limit)) = params(&data) else { continue };
                 let start = Instant::now();
                 let (source, hits) = files::super_search(q, category, sort, limit);

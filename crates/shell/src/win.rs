@@ -87,12 +87,49 @@ thread_local! {
 }
 
 const SEARCH_HOTKEY: i32 = 0x3250;
-pub fn file_hotkey(host: isize, on: bool) {
+fn chord(text: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
+    let (mods, key) = text.rsplit_once('+')?;
+    let mods = match mods {
+        "Ctrl" => MOD_CONTROL,
+        "Alt" => MOD_ALT,
+        "Ctrl+Shift" => MOD_CONTROL | MOD_SHIFT,
+        "Alt+Shift" => MOD_ALT | MOD_SHIFT,
+        "Ctrl+Alt" => MOD_CONTROL | MOD_ALT,
+        "Ctrl+Alt+Shift" => MOD_CONTROL | MOD_ALT | MOD_SHIFT,
+        _ => return None,
+    };
+    let vk = match key.as_bytes() {
+        [b'A'..=b'Z' | b'0'..=b'9'] => key.as_bytes()[0] as u32,
+        b"Space" => VK_SPACE.0 as u32,
+        _ => {
+            let num = key.strip_prefix('F')?.parse::<u32>().ok()?;
+            if !(1..=11).contains(&num) || key != format!("F{num}") || (num == 4 && mods == MOD_ALT) {
+                return None;
+            }
+            VK_F1.0 as u32 + num - 1
+        }
+    };
+    Some((mods | MOD_NOREPEAT, vk))
+}
+
+pub fn can_set_shortcut(host: isize, text: &str) -> bool {
+    if text.is_empty() || text == "Ctrl+F" {
+        return true;
+    }
+    let Some((mods, vk)) = chord(text) else { return false };
+    unsafe {
+        if RegisterHotKey(Some(hwnd(host)), SEARCH_HOTKEY + 1, mods, vk).is_err() {
+            return false;
+        }
+        let _ = UnregisterHotKey(Some(hwnd(host)), SEARCH_HOTKEY + 1);
+    }
+    true
+}
+pub fn file_hotkey(host: isize, shortcut: &str) -> bool {
     unsafe {
         let _ = UnregisterHotKey(Some(hwnd(host)), SEARCH_HOTKEY);
-        if on {
-            let _ = RegisterHotKey(Some(hwnd(host)), SEARCH_HOTKEY, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0.into());
-        }
+        let Some((mods, vk)) = chord(shortcut) else { return false };
+        RegisterHotKey(Some(hwnd(host)), SEARCH_HOTKEY, mods, vk).is_ok()
     }
 }
 pub const WAKE: u32 = WM_APP + 1;
@@ -520,6 +557,15 @@ pub fn call(c: Call) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_shortcuts_require_real_modifiers_and_a_supported_key() {
+        assert_eq!(chord("Ctrl+F"), Some((MOD_CONTROL | MOD_NOREPEAT, VK_F.0.into())));
+        assert_eq!(chord("Alt+Space"), Some((MOD_ALT | MOD_NOREPEAT, VK_SPACE.0.into())));
+        assert!(chord("Ctrl+Alt+Shift+F11").is_some());
+        for key in ["", "F", "Ctrl+", "Alt+F4", "Ctrl+F12", "Win+F", "Ctrl+Ctrl+F", "Ctrl+F3x"] {
+            assert!(chord(key).is_none());
+        }
+    }
     #[test]
     fn utf16_cursor_handles_cjk_and_surrogates() {
         assert_eq!(utf16_to_char_offset("hai'hao", 3), 3);

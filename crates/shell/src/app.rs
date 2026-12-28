@@ -973,6 +973,20 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::FileShortcut(text) => {
+                let same = self.st.cfg.search.super_shortcut == text;
+                let mut error = "";
+                if !same && !win::can_set_shortcut(self.host, &text) {
+                    error = "组合键已被占用或不受支持，请换一个。";
+                } else {
+                    self.set(|c| c.search.super_shortcut = text);
+                    self.save();
+                    if self.unsaved.config {
+                        error = "本次已应用，但设置暂未写入磁盘。";
+                    }
+                }
+                self.file_search.reply(&self.st.cfg.search.super_shortcut, error);
+            }
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
@@ -1366,7 +1380,10 @@ impl App {
         let g = &self.st.cfg.general;
         let on = !self.run.trial && !self.game;
         let win_only = !self.run.trial && self.game && g.win_key;
-        win::file_hotkey(self.host, on && self.st.cfg.search.super_search && self.st.cfg.search.files && crate::super_search::available());
+        let search = &self.st.cfg.search;
+        let chord = if on && search.super_search && search.files && crate::super_search::available() { search.super_shortcut.as_str() } else { "" };
+        let fallback = !win::file_hotkey(self.host, chord) && chord == "Ctrl+F";
+        keys::FIND.store(fallback, Relaxed);
         keys::WIN_ONLY.store(win_only, Relaxed);
         keys::WIN.store(on && g.win_key, Relaxed);
         let alt_tab = !self.run.trial && g.alt_tab;
@@ -1376,7 +1393,7 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        if fallback || win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
