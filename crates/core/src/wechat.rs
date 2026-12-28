@@ -1,5 +1,5 @@
 //! WeChat for Windows may flash a window or blink its tray icon instead of sending a toast.
-//! Only the executable and the timing of those signals matter. Never parse message text.
+//! Keep flash detection separate from optional, local unread-row previews.
 use crate::config::Alerts;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -33,6 +33,12 @@ const BLINK: Duration = Duration::from_millis(1600);
 impl Signals {
     pub fn native(&mut self, now: Instant) {
         self.native = Some(now);
+    }
+
+    /// A single change of status must not start reading previews. Keep a delivered
+    /// Windows notification ahead of the local preview even during a long blink.
+    pub fn preview_due(&self, pid: u32, now: Instant) -> bool {
+        self.last.get(&pid).is_some_and(|at| now.duration_since(*at) < GAP) && self.native.is_none_or(|at| now.duration_since(at) >= GAP)
     }
 
     /// Called on changes to a previously known icon, never on insertion or tooltip changes.
@@ -76,6 +82,8 @@ mod tests {
     #[test]
     fn old_settings_and_notification_controls() {
         let mut a = Config::parse("[alerts]\nseconds = 10").alerts;
+        assert!(!a.wechat_preview);
+        assert!(Config::parse("[alerts]\nwechat_preview = true").alerts.wechat_preview);
         assert!(enabled(&a, "client", false));
         assert!(!enabled(&a, "client", true));
         a.do_not_disturb = true;
@@ -118,6 +126,22 @@ mod tests {
         s.foreground(1);
         assert!(s.flash(1, t + Duration::from_secs(24)));
         assert!(s.flash(1, t + Duration::from_secs(29)));
+    }
+
+    #[test]
+    fn previews_require_attention_and_never_preempt_native_or_read_messages() {
+        let mut s = Signals::default();
+        let t = Instant::now();
+        assert!(!s.tray(10, 1, 0, t));
+        assert!(!s.preview_due(10, t));
+        assert!(s.flash(10, t));
+        assert!(s.preview_due(10, t));
+        assert!(!s.preview_due(11, t));
+        assert!(!s.preview_due(10, t + GAP));
+        s.native(t);
+        assert!(!s.preview_due(10, t + Duration::from_millis(300)));
+        s.foreground(10);
+        assert!(!s.preview_due(10, t + GAP));
     }
 
     #[test]

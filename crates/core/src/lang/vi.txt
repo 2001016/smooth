@@ -558,3 +558,5 @@ Auto = Tự động
 WeChat = WeChat
 Alert when the window or tray icon flashes = Báo khi cửa sổ hoặc biểu tượng khay nhấp nháy
 New message · Click to open = Tin nhắn mới · Nhấp để mở
+WeChat message previews = Xem trước tin WeChat
+Read the avatar, name and snippet locally from the chat list = Lấy ảnh, tên và nội dung tóm tắt từ danh sách trò chuyện trên máy

@@ -268,9 +268,11 @@ impl Timer {
 }
 
 /// Something the pill says for a few seconds.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Toast {
     pub note: os::notify::Note,
+    /// Retained only for the lifetime of this pill, never put in notification history.
+    pub preview: Option<(Rc<Bitmap>, Rc<Bitmap>)>,
     pub until: Instant,
     /// Where a click leads.
     pub to: To,
@@ -280,7 +282,11 @@ impl Toast {
         use smooth_core::i18n::tr;
         let note =
             os::notify::Note { id: 0, app: tr("WeChat").into(), aumid: id, title: tr("WeChat").into(), body: tr("New message · Click to open").into(), at: os::util::now(), face: None, link: None };
-        Self { note, until, to: To::WeChat(pid) }
+        Self { note, preview: None, until, to: To::WeChat(pid) }
+    }
+    pub fn show_card(&mut self, card: os::wechat::Card) {
+        let bitmap = |p: Pixels| Bitmap::new(p.w, p.h, p.bgra);
+        self.preview = Some((bitmap(card.face), bitmap(card.lines)));
     }
 }
 #[derive(Clone, Debug, PartialEq)]

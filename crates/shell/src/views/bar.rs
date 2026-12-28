@@ -651,21 +651,32 @@ fn pill(f: &mut Flow, st: &State) {
             f.gap(8.0);
         }
         Pill::Toast => {
-            let Some(Toast { note: n, .. }) = &st.toast else { return };
+            let Some(Toast { note: n, preview, .. }) = &st.toast else { return };
             f.gap(16.0);
-            f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
-                _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
-                Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
-                None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
-                None => ui.p.icon(g::BELL, r, 20.0, c.dim),
-            });
-            f.gap(13.0);
-            let body = n.body.replace('\n', " · ");
-            let w = f.sh.measure(&n.title, 13.5, 600, None).0.max(f.sh.measure(&body, 12.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
-            f.add(w, |ui, r| {
-                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, 11.0, r.w, 20.0), 13.5, 600, c.text);
-                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 31.0, r.w, 18.0), 12.5, 400, c.dim);
-            });
+            if let Some((face, lines)) = preview {
+                f.add(38.0, |ui, r| {
+                    let pic = r.center(38.0, 38.0);
+                    ui.p.image(face, pic, 19.0, 1.0);
+                    ui.sender(n, rect(pic.right() - 12.0, pic.bottom() - 12.0, 16.0, 16.0));
+                });
+                f.gap(12.0);
+                let width = (41.0 * lines.w as f32 / lines.h as f32).round();
+                f.add(width.max(126.0), |ui, r| ui.p.image(lines, rect(r.x, 11.0, width, 41.0), 0.0, 1.0));
+            } else {
+                f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
+                    _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
+                    Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
+                    None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
+                    None => ui.p.icon(g::BELL, r, 20.0, c.dim),
+                });
+                f.gap(13.0);
+                let body = n.body.replace('\n', " · ");
+                let w = f.sh.measure(&n.title, 13.5, 600, None).0.max(f.sh.measure(&body, 12.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
+                f.add(w, |ui, r| {
+                    ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, 11.0, r.w, 20.0), 13.5, 600, c.text);
+                    ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 31.0, r.w, 18.0), 12.5, 400, c.dim);
+                });
+            }
             f.gap(8.0);
             f.add(30.0, |ui, r| {
                 ui.icon_button(r.center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));

@@ -554,3 +554,5 @@ Auto = Auto
 WeChat = WeChat
 Alert when the window or tray icon flashes = Avvisa se la finestra o l’icona di notifica lampeggia
 New message · Click to open = Nuovo messaggio · Fai clic per aprire
+WeChat message previews = Anteprima di WeChat
+Read the avatar, name and snippet locally from the chat list = Foto, nome ed estratto dall’elenco delle chat locale

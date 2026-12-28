@@ -210,6 +210,9 @@ pub struct App {
     /// The last notification shown, and when.
     said: (String, Instant),
     wechat: wechat::Signals,
+    wechat_reader: Option<os::wechat::Reader>,
+    /// Source, request time and the exact toast that may be upgraded, if any.
+    wechat_pending: Option<(os::wechat::Source, Instant, Option<Instant>)>,
     /// How many times in a row the screens could not be set up.
     failed: u32,
     pub tray_click: Option<(usize, Instant)>,
@@ -318,6 +321,8 @@ impl App {
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             wechat: wechat::Signals::default(),
+            wechat_reader: None,
+            wechat_pending: None,
             failed: 0,
             tray_click: None,
             starting: vec![],
@@ -914,10 +919,16 @@ impl App {
         }
         if self.st.active != h {
             self.screen_time();
+            if let Some(source) = self.st.wins.iter().find(|w| w.hwnd == self.st.active).and_then(os::wechat::Source::of) {
+                self.wechat_baseline(source);
+            }
             self.st.active = h;
             self.st.attention.remove(&h);
             let pid = wins::pid(util::hwnd(h));
             self.wechat.foreground(pid);
+            if self.wechat_pending.is_some_and(|(source, _, _)| source.pid == pid) {
+                self.wechat_pending = None;
+            }
             if self.st.toast.as_ref().is_some_and(|t| t.to == To::WeChat(pid)) {
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
@@ -993,6 +1004,7 @@ impl App {
                 self.dirty |= topic::PRIVACY;
             }
             Msg::Notes(e) => self.notes(e),
+            Msg::WeChat(p) => self.wechat_preview(p),
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
@@ -1404,6 +1416,13 @@ impl App {
     /// Read the list of windows and match them with apps.
     pub fn windows(&mut self) {
         let list = self.lister.list();
+        if self.st.cfg.alerts.wechat_preview {
+            for source in list.iter().filter_map(os::wechat::Source::of) {
+                if !self.st.wins.iter().any(|w| os::wechat::Source::of(w) == Some(source)) {
+                    self.wechat_baseline(source);
+                }
+            }
+        }
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let mut owner = HashMap::new();
@@ -1879,14 +1898,14 @@ impl App {
             }
         }
         if self.st.cfg.alerts.in_pill && !self.quiet() {
-            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
+            self.st.toast = Some(Toast { note: n, preview: None, until: Instant::now() + secs, to: To::Sender });
             self.dirty |= topic::NOTES;
         }
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
         let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
-        self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
+        self.st.toast = Some(Toast { note: n, preview: None, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
     }
@@ -1953,8 +1972,45 @@ impl App {
         }
     }
 
-    /// WeChat sometimes only flashes its taskbar button or its notification-area icon.
-    /// Use the existing shell events, without inspecting chats or polling the desktop.
+    fn wechat_baseline(&mut self, source: os::wechat::Source) {
+        let alerts = &self.st.cfg.alerts;
+        let id = self.st.owner.get(&source.hwnd).map_or("Weixin", String::as_str);
+        if !alerts.wechat_preview || !wechat::enabled(alerts, id, self.quiet()) {
+            return;
+        }
+        let reader = self.wechat_reader.get_or_insert_with(|| os::wechat::Reader::start(self.link.post(Msg::WeChat)));
+        reader.baseline(source);
+    }
+
+    /// Never revive a dismissed toast, replace an unrelated notification or show the
+    /// result of a slow read after the user has switched to the client.
+    fn wechat_preview(&mut self, p: os::wechat::Preview) {
+        let Some((source, when, expected)) = self.wechat_pending else { return };
+        let now = Instant::now();
+        let pid = source.pid;
+        if source != p.source
+            || when != p.when
+            || when.elapsed() > Duration::from_secs(2)
+            || !self.wechat.preview_due(pid, now)
+            || pid == wins::pid(util::hwnd(wins::foreground()))
+            || !self.st.wins.iter().any(|w| os::wechat::Source::of(w) == Some(source))
+            || !preview_target(pid, expected, self.st.toast.as_ref(), now)
+        {
+            return;
+        }
+        let Some(id) = self.st.owner.get(&source.hwnd) else { return };
+        let alerts = &self.st.cfg.alerts;
+        if !alerts.wechat_preview || !wechat::enabled(alerts, id, self.quiet()) {
+            return;
+        }
+        let mut toast = Toast::wechat(pid, id.clone(), now + Duration::from_secs(alerts.seconds as u64));
+        toast.show_card(p.card);
+        self.st.toast = Some(toast);
+        self.wechat_pending = None;
+        self.dirty |= topic::NOTES;
+    }
+
+    /// Existing shell events still work independently of optional local previews.
     fn wechat_signal(&mut self, hwnd: isize, tray_uid: Option<u32>) {
         let alerts = &self.st.cfg.alerts;
         if !alerts.wechat || !alerts.in_pill {
@@ -1970,7 +2026,7 @@ impl App {
             Some(uid) => self.wechat.tray(pid, hwnd, uid, now),
             None => self.wechat.flash(pid, now),
         };
-        if !fresh {
+        if !fresh && (!alerts.wechat_preview || !self.wechat.preview_due(pid, now)) {
             return;
         }
         let id = self
@@ -1985,9 +2041,18 @@ impl App {
         if !wechat::enabled(alerts, &id, self.quiet()) || self.st.toast.as_ref().is_some_and(|t| t.to == To::Sender && (t.note.aumid == id || wechat::sender(&t.note.app))) {
             return;
         }
-        let until = now + Duration::from_secs(alerts.seconds as u64);
-        self.st.toast = Some(Toast::wechat(pid, id, until));
-        self.dirty |= topic::NOTES;
+        if fresh {
+            let until = now + Duration::from_secs(alerts.seconds as u64);
+            self.st.toast = Some(Toast::wechat(pid, id, until));
+            self.dirty |= topic::NOTES;
+        }
+        if !alerts.wechat_preview || self.st.toast.as_ref().is_some_and(|t| t.to != To::WeChat(pid)) {
+            return;
+        }
+        let Some(source) = self.st.wins.iter().filter(|w| w.pid == pid).find_map(os::wechat::Source::of) else { return };
+        if self.wechat_reader.as_mut().is_some_and(|r| r.signal(source, self.st.pal.dark, fresh, now)) {
+            self.wechat_pending = Some((source, now, self.st.toast.as_ref().map(|t| t.until)));
+        }
     }
 
     fn tray(&mut self, e: tray::Event) {
@@ -2207,7 +2272,14 @@ impl App {
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
-        if self.st.toast.as_ref().is_some_and(|t| matches!(t.to, To::WeChat(_)) && !wechat::enabled(&now.alerts, &t.note.aumid, self.quiet())) {
+        if was.alerts != now.alerts {
+            self.wechat_pending = None;
+            self.wechat_reader = None;
+            for source in self.st.wins.iter().filter_map(os::wechat::Source::of).collect::<Vec<_>>() {
+                self.wechat_baseline(source);
+            }
+        }
+        if self.st.toast.as_ref().is_some_and(|t| matches!(t.to, To::WeChat(_)) && (!wechat::enabled(&now.alerts, &t.note.aumid, self.quiet()) || t.preview.is_some() && !now.alerts.wechat_preview)) {
             self.st.toast = None;
             self.dirty |= topic::NOTES;
         }
@@ -2325,6 +2397,14 @@ pub fn start(run: Run) -> Result<()> {
     Ok(())
 }
 
+fn preview_target(pid: u32, expected: Option<Instant>, current: Option<&Toast>, now: Instant) -> bool {
+    match (expected, current) {
+        (Some(deadline), Some(t)) => deadline > now && t.until == deadline && t.to == To::WeChat(pid),
+        (None, None) => true, // a subsequent message during continued blinking
+        _ => false,
+    }
+}
+
 fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BANDS]) -> Option<[f32; os::audio::BANDS]> {
     (listening && playing).then_some(incoming)
 }
@@ -2332,6 +2412,20 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_preview_cannot_replace_a_dismissed_expired_or_unrelated_toast() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(4);
+        let t = Toast::wechat(11, "Weixin".into(), deadline);
+        assert!(preview_target(11, Some(deadline), Some(&t), now));
+        assert!(!preview_target(11, Some(deadline), None, now));
+        assert!(!preview_target(11, Some(deadline), Some(&t), deadline));
+        assert!(!preview_target(12, Some(deadline), Some(&t), now));
+        assert!(!preview_target(11, Some(deadline + Duration::from_secs(2)), Some(&t), now));
+        assert!(!preview_target(11, None, Some(&t), now));
+        assert!(preview_target(11, None, None, now));
+    }
 
     #[test]
     fn step_aside_survives_native_start_menu_until_focus_leaves() {

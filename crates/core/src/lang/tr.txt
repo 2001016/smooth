@@ -557,3 +557,5 @@ Auto = Otomatik
 WeChat = WeChat
 Alert when the window or tray icon flashes = Pencere veya tepsi simgesi yanıp söndüğünde bildir
 New message · Click to open = Yeni mesaj · Açmak için tıklayın
+WeChat message previews = WeChat ileti önizlemeleri
+Read the avatar, name and snippet locally from the chat list = Yerel sohbet listesinden fotoğraf, ad ve kısa metin al

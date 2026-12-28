@@ -557,3 +557,5 @@ Auto = 自动
 WeChat = 微信
 Alert when the window or tray icon flashes = 微信窗口或托盘图标闪烁时，在胶囊中提醒
 New message · Click to open = 有新消息，点击查看
+WeChat message previews = 微信消息预览
+Read the avatar, name and snippet locally from the chat list = 从本机微信会话列表显示头像、昵称和消息摘要

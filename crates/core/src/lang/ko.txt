@@ -556,3 +556,5 @@ Auto = 자동
 WeChat = WeChat
 Alert when the window or tray icon flashes = 창이나 트레이 아이콘이 깜박이면 알림 표시
 New message · Click to open = 새 메시지 · 클릭하여 열기
+WeChat message previews = WeChat 메시지 미리보기
+Read the avatar, name and snippet locally from the chat list = 이 기기의 대화 목록에서 사진, 이름, 메시지 요약 표시

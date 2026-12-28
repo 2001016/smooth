@@ -557,3 +557,5 @@ Auto = 自動
 WeChat = WeChat
 Alert when the window or tray icon flashes = ウィンドウやトレイアイコンの点滅を通知
 New message · Click to open = 新着メッセージ · クリックして開く
+WeChat message previews = WeChat メッセージのプレビュー
+Read the avatar, name and snippet locally from the chat list = この端末のチャット一覧からアイコン・名前・本文を表示

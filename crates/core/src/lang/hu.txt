@@ -555,3 +555,5 @@ Auto = Auto
 WeChat = WeChat
 Alert when the window or tray icon flashes = Jelzés az ablak vagy a tálcaikon villogásakor
 New message · Click to open = Új üzenet · Kattints a megnyitáshoz
+WeChat message previews = WeChat-előnézet
+Read the avatar, name and snippet locally from the chat list = Kép, név és szövegrészlet a helyi csevegéslistából
