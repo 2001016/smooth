@@ -154,7 +154,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         }
     }
     for w in &st.wins {
-        if q.chars().count() >= 3 {
+        if q.chars().count() >= 2 || !q.is_ascii() {
             if let Some(s) = search::score(q, &w.title).filter(|s| *s > 100) {
                 let id = st.owner.get(&w.hwnd).cloned().unwrap_or_default();
                 v.push(hit(&w.title, &st.app_name(&id), IconRef::App(id), tr("Open window"), Act::Window(w.hwnd), s - 70));
@@ -166,22 +166,56 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     }
     let e = st.cfg.search.engine;
     v.push(hit(q, &tr("Search with {}").replace("{}", e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40));
+    if st.cfg.search.files && matches!(st.scope, Scope::All | Scope::Folders | Scope::Files) {
+        let mut seen = std::collections::HashSet::new();
+        let mut add = |file: &smooth_platform::files::Hit, score: i32| {
+            if (st.scope == Scope::Folders && !file.folder) || (st.scope == Scope::Files && file.folder) {
+                return;
+            }
+            if seen.insert(file.path.to_lowercase()) {
+                let mut h = file_hit(file);
+                h.score = score;
+                v.push(h);
+            }
+        };
+        if st.scope != Scope::Files {
+            for (folder, score) in smooth_platform::files::projects::matching(&st.projects, q) {
+                add(folder, score);
+            }
+        }
+        if st.cfg.search.recent && st.scope != Scope::Folders && (q.chars().count() >= 2 || !q.is_ascii()) {
+            for (name, path) in &st.recent {
+                if let Some(score) = search::score(q, name) {
+                    add(&smooth_platform::files::Hit { name: name.clone(), path: path.clone(), folder: false }, (score / 2 + 45).clamp(80, 630));
+                }
+            }
+        }
+        for f in &st.indexed {
+            let score = search::text_score(q, &f.name).unwrap_or(100);
+            add(f, (score / 2 + if f.folder { 105 } else { 25 }).clamp(65, 700));
+        }
+    }
+    v.retain(|h| match st.scope {
+        Scope::All => true,
+        Scope::Windows => matches!(h.act, Act::Window(_)),
+        Scope::Apps => matches!(h.act, Act::Launch(_)),
+        Scope::Files | Scope::Folders => matches!(h.icon, IconRef::File(_)),
+    });
     sort(&mut v);
     v
 }
-pub fn sort(v: &mut [Hit]) {
-    v.sort_by(|a, b| b.score.cmp(&a.score).then(a.title.len().cmp(&b.title.len())));
-}
-/// Recompute search results after the app list changed, keeping file hits that arrived earlier.
-pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
-    let mut v = results(st, query);
-    if !v.is_empty() {
-        v.extend(previous.iter().filter(|h| matches!(h.icon, IconRef::File(_))).cloned());
-        sort(&mut v);
+pub fn scopes(st: &State) -> &'static [Scope] {
+    if st.cfg.search.files {
+        &[Scope::All, Scope::Apps, Scope::Windows, Scope::Folders, Scope::Files]
+    } else {
+        &[Scope::All, Scope::Apps, Scope::Windows]
     }
-    v
 }
-
+fn sort(v: &mut [Hit]) {
+    // Keep project ranking and Windows modification order stable for equal file scores.
+    let tie = |h: &Hit| if matches!(h.icon, IconRef::File(_)) { usize::MAX } else { h.title.len() };
+    v.sort_by_key(|h| (std::cmp::Reverse(h.score), tie(h)));
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,12 +305,36 @@ mod tests {
         assert!(results(&state(), "zzzz").iter().any(|h| matches!(&h.act, Act::Url(u) if u.contains("zzzz"))));
     }
     #[test]
+    fn win_search_combines_sources_without_hiding_distinct_projects() {
+        use smooth_platform::files::projects::Project;
+        let mut st = state();
+        let name = "2026-12-5 青云山铜矿项目";
+        for root in ["A", "B"] {
+            st.projects.push(Project::new(name.into(), format!(r"D:\{root}\{name}")));
+        }
+        st.indexed.push(st.projects[0].hit.clone());
+        st.recent.push(("青云山铜矿项目.xlsx".into(), r"D:\A\青云山铜矿项目.xlsx".into()));
+        let found = results(&st, "青云山铜矿项目");
+        assert_eq!(found[0].title, name);
+        assert_ne!(found[0].sub, found[1].sub);
+        st.scope = Scope::Folders;
+        assert_eq!(results(&st, "青云山铜矿项目").len(), 2);
+        st.indexed.clear();
+        assert_eq!(results(&st, "qystkxm").len(), 2);
+        st.scope = Scope::Files;
+        assert_eq!(results(&st, "青云山")[0].title, "青云山铜矿项目.xlsx");
+        st.scope = Scope::Apps;
+        assert!(results(&st, "青云山").is_empty());
+        st.scope = Scope::All;
+        st.cfg.search.files = false;
+        assert!(!results(&st, "青云山").iter().any(|h| matches!(h.icon, IconRef::File(_))));
+    }
+    #[test]
     fn refresh_drops_uninstalled_apps_and_keeps_files() {
         let mut st = state();
-        let mut prev = results(&st, "notep");
-        prev.push(file_hit(&smooth_platform::files::Hit { name: "notes.txt".into(), path: r"C:\notes.txt".into(), folder: false }));
+        st.indexed.push(smooth_platform::files::Hit { name: "notepad.txt".into(), path: r"C:\notes.txt".into(), folder: false });
         st.apps.retain(|a| a.id != "notepad");
-        let after = refresh(&st, "notep", &prev);
+        let after = results(&st, "notep");
         assert!(!after.iter().any(|h| matches!(&h.act, Act::Launch(id) if id == "notepad")));
         assert!(after.iter().any(|h| matches!(&h.icon, IconRef::File(p) if p == r"C:\notes.txt")));
     }

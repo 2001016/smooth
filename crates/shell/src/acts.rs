@@ -283,6 +283,19 @@ impl App {
             }
             Act::Field(f) => self.set_field(Some(f)),
             Act::Submit(f) => self.submit(f),
+            Act::Scope(scope) => {
+                self.st.scope = scope;
+                self.set_field(Some(Field::Search));
+                self.st.results = crate::search::results(&self.st, self.st.draft(Field::Search));
+                self.st.selected = 0;
+                self.dirty |= topic::SEARCH;
+            }
+            Act::ResultsPage(next) => {
+                let rows = crate::views::start::ROWS;
+                let old = self.st.selected;
+                self.st.selected = if next { (old + rows).min(self.st.results.len().saturating_sub(1)) } else { old.saturating_sub(rows) };
+                self.dirty |= topic::SEARCH;
+            }
             Act::Result(i) => {
                 if let Some(h) = self.st.results.get(i).cloned() {
                     self.act(h.act, at);
@@ -408,7 +421,6 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
-            Act::EditFileShortcut => self.show_file_search(true),
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());

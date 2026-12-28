@@ -7,7 +7,8 @@ use smooth_core::{rect, Rect};
 const PAD: f32 = 18.0;
 const COLS: usize = 6;
 const TILE: f32 = 92.0;
-pub const ROWS: usize = 7;
+pub const ROWS: usize = 8;
+const FILTERS: f32 = 42.0;
 const ROW: f32 = 50.0;
 /// The card next to the results: its picture, names and button, and a line for everything else that can be done.
 const CARD: f32 = 198.0;
@@ -36,8 +37,8 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if searching(st) {
         let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
         // Enough for any of them, so that it stays as it is while going through the list.
-        let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
-        return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
+        let list = st.results.iter().map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
+        return (860.0f32.min(ctx.w - 24.0), PAD + FILTERS + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
     let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
     let recent = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
@@ -138,8 +139,48 @@ pub fn body(ui: &mut Ui) {
 
 fn results(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
+    let mut filters = a.cut_top(FILTERS);
+    filters.cut_bottom(12.0);
+    let first = st.selected / ROWS * ROWS;
+    if st.results.len() > ROWS {
+        let b = filters.cut_right(32.0);
+        if first + ROWS < st.results.len() {
+            ui.button(b, None, "›", Kind::Normal, Act::ResultsPage(true));
+        }
+        let pages = filters.cut_right(66.0);
+        ui.center(&format!("{} / {}", 1 + first / ROWS, st.results.len().div_ceil(ROWS)), pages, 12.0, 500, c.dim);
+        let b = filters.cut_right(32.0);
+        if first > 0 {
+            ui.button(b, None, "‹", Kind::Normal, Act::ResultsPage(false));
+        }
+    }
+    let options = crate::search::scopes(st);
+    let max = (filters.w / options.len() as f32 - 5.0).max(1.0);
+    for &scope in options {
+        let title = match scope {
+            Scope::All => tr("All"),
+            Scope::Apps => tr("Apps"),
+            Scope::Windows => tr("Open window"),
+            Scope::Files => tr("Files"),
+            Scope::Folders => tr("Folder"),
+        };
+        let width = (ui.p.measure(title, 13.0, 600) + 30.0).clamp(66.0, 174.0).min(max);
+        let selected = scope == st.scope;
+        ui.button(filters.cut_left(width), None, title, if selected { Kind::Primary } else { Kind::Quiet }, Act::Scope(scope)).role = Role::Radio(selected);
+        filters.cut_left(5.0);
+    }
     let mut foot = a.cut_bottom(20.0);
-    for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", tr("As administrator")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
+    let alt = st.results.get(st.selected).and_then(|h| {
+        h.more.iter().find_map(|m| match m.2 {
+            Act::Admin(_) => Some(tr("As administrator")),
+            Act::Reveal(_) => Some(tr("Show in folder")),
+            _ => None,
+        })
+    });
+    for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", alt.unwrap_or("")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
+        if what.is_empty() {
+            continue;
+        }
         let w = ui.p.measure(key, 11.0, 600) + 12.0;
         let k = foot.cut_left(w);
         ui.p.fill(k, 6.0, c.track);
@@ -155,7 +196,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
         ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Search));
         return;
     }
-    for (i, h) in st.results.iter().take(ROWS).enumerate() {
+    for (i, h) in st.results.iter().enumerate().skip(first).take(ROWS) {
         let r = a.cut_top(ROW);
         let q = r.inset(0.0, 1.5);
         if i == st.selected {
@@ -163,6 +204,9 @@ fn results(ui: &mut Ui, mut a: Rect) {
         }
         let s = ui.spot(q, &format!("{}. {}", h.title, h.kind), 13.0, Act::Result(i));
         s.role = Role::Radio(i == st.selected);
+        if let IconRef::File(path) = &h.icon {
+            s.tip = Some(path.clone());
+        }
         s.alt = match (&h.act, &h.icon) {
             (Act::Launch(id), _) => Act::Open(What::Menu(Menu::StartApp(id.clone()))),
             (_, IconRef::File(p)) => Act::Open(What::Menu(Menu::File(p.clone()))),

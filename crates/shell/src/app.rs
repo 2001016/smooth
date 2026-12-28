@@ -199,9 +199,8 @@ pub struct App {
     pub switch_cursor: Option<(i32, i32)>,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
+    pub search_wheel: i32,
     pub grab: crate::input::Grab,
-    pub first_pill: Option<isize>,
-    pub file_search: crate::super_search::Search,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
     /// What the place with the focus is called.
@@ -253,6 +252,7 @@ pub struct App {
     /// Bring what is selected into view after the next painting.
     pub reveal: bool,
     apps_at: Option<Instant>,
+    projects_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
     /// About updates, from one run to the next.
@@ -324,9 +324,8 @@ impl App {
             switch_cursor: None,
             key_used: false,
             turned: 0,
+            search_wheel: 0,
             grab: crate::input::Grab::None,
-            first_pill: None,
-            file_search: Default::default(),
             focus_tray: false,
             focus: None,
             focus_name: String::new(),
@@ -360,6 +359,7 @@ impl App {
             taking: None,
             reveal: false,
             apps_at: None,
+            projects_at: None,
             apps_again: vec![],
             memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
@@ -381,6 +381,7 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         a.refresh_apps();
+        a.refresh_projects();
         a.wallpaper();
         a.power();
         let now = Instant::now();
@@ -845,7 +846,6 @@ impl App {
                 self.save();
             }
             Ev::Call(Call::Quit) => self.quit(),
-            Ev::Call(Call::SuperSearch) => self.super_search(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
@@ -973,20 +973,6 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
-            Msg::FileShortcut(text) => {
-                let same = self.st.cfg.search.super_shortcut == text;
-                let mut error = "";
-                if !same && !win::can_set_shortcut(self.host, &text) {
-                    error = "组合键已被占用或不受支持，请换一个。";
-                } else {
-                    self.set(|c| c.search.super_shortcut = text);
-                    self.save();
-                    if self.unsaved.config {
-                        error = "本次已应用，但设置暂未写入磁盘。";
-                    }
-                }
-                self.file_search.reply(&self.st.cfg.search.super_shortcut, error);
-            }
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
@@ -1151,13 +1137,18 @@ impl App {
             }
             Msg::Recent(v) => {
                 st.recent = v;
+                self.refresh_search();
+                self.dirty |= topic::SEARCH;
+            }
+            Msg::Projects(v) => {
+                st.projects = v;
+                self.refresh_search();
                 self.dirty |= topic::SEARCH;
             }
             Msg::Files(q, v) => {
                 if st.draft(Field::Search).trim() == q {
-                    st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
-                    st.results.extend(v.iter().map(crate::search::file_hit));
-                    crate::search::sort(&mut st.results);
+                    st.indexed = v;
+                    self.refresh_search();
                     self.dirty |= topic::SEARCH;
                 }
             }
@@ -1380,10 +1371,6 @@ impl App {
         let g = &self.st.cfg.general;
         let on = !self.run.trial && !self.game;
         let win_only = !self.run.trial && self.game && g.win_key;
-        let search = &self.st.cfg.search;
-        let chord = if on && search.super_search && search.files && crate::super_search::available() { search.super_shortcut.as_str() } else { "" };
-        let fallback = !win::file_hotkey(self.host, chord) && chord == "Ctrl+F";
-        keys::FIND.store(fallback, Relaxed);
         keys::WIN_ONLY.store(win_only, Relaxed);
         keys::WIN.store(on && g.win_key, Relaxed);
         let alt_tab = !self.run.trial && g.alt_tab;
@@ -1393,7 +1380,7 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if fallback || win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1427,6 +1414,13 @@ impl App {
         }
     }
 
+    fn refresh_projects(&mut self) {
+        let cfg = &self.st.cfg.search;
+        if cfg.files && !cfg.project_roots.is_empty() && self.projects_at.is_none_or(|t| t.elapsed().as_secs() >= 45) {
+            self.projects_at = Some(Instant::now());
+            jobs::projects(&self.link, cfg.project_roots.clone());
+        }
+    }
     pub fn refresh_apps(&mut self) {
         if self.apps_at.is_none_or(|t| t.elapsed().as_secs() > 600) {
             self.apps_at = Some(Instant::now());
@@ -1448,8 +1442,12 @@ impl App {
         if q.trim().is_empty() {
             return;
         }
-        self.st.results = crate::search::refresh(&self.st, &q, &self.st.results);
-        self.st.selected = self.st.selected.min(self.st.results.len().saturating_sub(1));
+        let next = crate::search::results(&self.st, &q);
+        // Preserve a selection while the second batch of indexed files arrives.
+        let selected = self.st.selected;
+        self.st.selected =
+            if selected == 0 { 0 } else { self.st.results.get(selected).and_then(|old| next.iter().position(|h| h.title == old.title && h.icon == old.icon && h.sub == old.sub)).unwrap_or(0) };
+        self.st.results = next;
     }
 
     /// Exchange pins that cannot be started for the apps they stand for.
@@ -1779,6 +1777,9 @@ impl App {
             What::Start => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
+                self.st.scope = Scope::All;
+                self.st.indexed.clear();
+                self.refresh_projects();
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
                 if self.st.cfg.search.recent {
@@ -2362,9 +2363,6 @@ impl App {
             let g = &c.general;
             (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
         };
-        if was.search != now.search {
-            self.take_keys();
-        }
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();

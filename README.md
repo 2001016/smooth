@@ -3,26 +3,6 @@
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
 <p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
 
-## Smooth 超级搜索 · Windows 11 x64
-
-按 **Ctrl + F** 或双击平时显示的胶囊打开双栏文件搜索。微信消息、验证码和截图保留各自的操作。按 Win 仍打开原来的开始菜单。在「设置 → 开始和搜索」中开启「搜索文件」和「超级搜索」。Smooth 运行时也可执行 `smooth.exe --super-search`。
-
-**修改全局快捷键**　点击搜索框右上角的「快捷键」，或打开「设置 → 开始和搜索 → 超级搜索快捷键 → 修改」。直接按下新组合键，点「保存快捷键」立即应用。支持 Ctrl 或 Alt 搭配字母、数字、空格或 F1–F11，可叠加 Shift。也可选择「关闭快捷键」后保存，保留双击胶囊入口。
-
-默认的 Ctrl + F 会优先打开超级搜索，影响浏览器和 Office 的页内查找。若 Windows 已将 Ctrl + F 分配给其他程序，Smooth 会使用已有的键盘处理逻辑响应此组合键。想保留页内查找可改为 Ctrl + Shift + F 或 Alt + 空格。配置保存在 `[search]` 下的 `super_shortcut`，空字符串表示关闭。
-
-| 操作 | 用法 |
-| --- | --- |
-| 查找 | 输入文件名、2 至 12 个连续拼音首字母（如 `tkcbcs` 匹配“铜矿成本测算”），或 Everything 原生表达式（如 `ext:xlsx 铜矿`、`size:>10mb`）。高级语法和拼音检索需要 Everything 桌面端及就绪的索引，无法连接时回退到 Windows 文件名搜索。 |
-| 筛选与排序 | 点击文件、文件夹、Excel、Word、PDF 或图片。排序可选相关度、修改时间、大小和名称。每次显示 100 条，可增至 500 条。 |
-| 预览 | 单击或上下键选中，Tab 放大或还原，PageUp / PageDown 翻 PDF 或切换工作表。DOCX 预览正文，XLSX 显示最多 32 行 × 12 列的已保存值，未重算公式。Office、图片和 PDF 单文件预览上限 32 MB。旧版 DOC 和 XLS 可用关联软件打开。 |
-| 使用文件 | 双击或 Enter 打开，Ctrl + Enter 定位，Ctrl + C 在未选中文字时复制路径。拖到支持文件的目标窗口可复制文件。程序、脚本和未列入支持范围的文件只定位。 |
-| 首页 | Ctrl + P 切换置顶。空查询合并置顶、常用和最近项目。关闭「显示最近文件」只显示置顶，不再新增使用记录。清除使用记录会保留置顶和 Windows 自身的最近项目。 |
-
-程序通过本机管道连接搜索界面。搜索模块不把查询和文档内容写进历史。置顶路径、最近打开的路径与次数保存在 `%LOCALAPPDATA%\Smooth\supersearch.json`。预览不启动 Office，不执行宏，跳过远程链接和云端占位文件。
-
-在 Windows 11 x64 上用 `cargo build --release --locked -p smooth-shell` 编译。构建脚本使用系统 .NET Framework 4.8 的 C# 编译器和 Windows 元数据。**发行时把 `smooth.exe` 和 `Smooth.Search.exe` 放在同一目录**，启动前者。后者由 Smooth 按需调用。上游自动更新可能替换此分支的功能。
-
 ## 微信增强版 · 办公功能
 
 此分支保留微信胶囊，另外集成下列社区改动。上方 Download 和应用内的上游更新仍指向原版。请保留当前分支编译的程序，以便在安装原版后切回。
@@ -32,9 +12,14 @@
 | 拼音搜索 | 在开始菜单或 Alt+Tab 中用 `wx`、`weixin` 搜索微信，也可以用首字母或混合拼音筛选中文窗口标题。 | [HappyOwl-Wen · #745](https://github.com/fursonek/smooth/pull/745) |
 | 多窗口点选 | 在「设置 → 任务栏 → 应用」开启「单击显示应用的窗口」。单击有多个窗口的图标即可选择预览，再点收起。单窗口、通知和 Win+数字 保持原来的行为。 | [fernan-gonzalez · #1287](https://github.com/fursonek/smooth/pull/1287) |
 | 拖动胶囊 | 关闭展开的面板，按住胶囊左右拖过其他组件的中心即可调整顺序。截图显示期间优先拖出图片。 | [MrCrafter32 · #1119](https://github.com/fursonek/smooth/pull/1119) |
-| Everything 文件搜索 | 开启「搜索文件」后，优先通过本机 IPC 查询已就绪的 Everything 1.4.1+ 桌面端。仅运行索引服务时会改用 Windows 搜索。有效的空结果不会重复查询。 | [damian5602 · #462](https://github.com/fursonek/smooth/pull/462) |
 
-配置文件中对应的开关为 `[bar]` 下的 `click_shows_windows = true` 及 `[search]` 下的 `files = true`、`super_search = true`。开始菜单的拼音匹配用于应用和窗口标题，文件首字母搜索请用超级搜索。多窗口点选默认关闭，可按需启用。
+## Win 键搜索
+
+按 Win 直接输入应用、窗口、文件或项目文件夹名称。点击「全部」「应用」「已打开的窗口」「文件夹」「文件」切换范围。Ctrl + Tab 切换分类，方向键或滚轮移动选择，Page Up / Page Down 翻页。Enter 打开，选择文件或文件夹后 Ctrl + Enter 可在资源管理器中定位。
+
+在「开始和搜索」中启用「搜索文件」。通用文件搜索使用 Windows 索引。启用最近文件时，也会匹配最近文档。项目目录可通过本机配置文件 %LOCALAPPDATA%\Smooth\config.toml 的现有 `[search]` 段设置，范围由 `project_roots` 指定，例如 `project_roots = ['D:\Projects']`。请先退出 Smooth 再手动编辑配置。
+
+在指定目录内，输入「青云山铜矿项目」「云山铜矿」或 `qystkxm` 都能找到「2026-12-5 青云山铜矿项目」。查询忽略空格和常见分隔符，去掉日期后与查询相同的目录优先。同名项目按完整路径区分。初次启动及间隔至少 45 秒再打开开始菜单时，在后台收集本地目录名称和路径，只保留在内存中。最多 12 层、30,000 个目录，排除隐藏、系统、链接与云端占位目录。每次最多展示 80 个项目目录匹配和 40 个 Windows 索引匹配。
 
 ## 微信胶囊提醒
 
@@ -113,10 +98,7 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
 its file is, or uninstalls it.
 
-For files and folders, Smooth uses [Everything](https://www.voidtools.com/) 1.4.1 or later when its desktop app is running
-and its index is ready. Smooth checks the unnamed instance first, then the default Everything 1.5a instance, through
-local IPC. If neither index is available, Smooth uses the Windows index.
-Turn off *Settings → Start and search → Find files* to disable both.
+File results come from Windows Search, recent documents and optional local project roots. Use Win to search directly.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 

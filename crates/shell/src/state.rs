@@ -204,6 +204,8 @@ pub enum Act {
     Submit(Field),
     Slide(Slide),
     Result(usize),
+    Scope(Scope),
+    ResultsPage(bool),
     Session(Session),
     Wifi(bool),
     RefreshWifi,
@@ -226,7 +228,6 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
-    EditFileShortcut,
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -241,6 +242,16 @@ pub enum IconRef {
     Glyph(char),
     App(String),
     File(String),
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Scope {
+    #[default]
+    All,
+    Apps,
+    Windows,
+    Folders,
+    Files,
 }
 
 #[derive(Clone)]
@@ -451,6 +462,9 @@ pub struct State {
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
+    pub scope: Scope,
+    pub projects: Vec<smooth_platform::files::projects::Project>,
+    pub indexed: Vec<smooth_platform::files::Hit>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -534,6 +548,9 @@ impl State {
             drafts: Default::default(),
             field: None,
             results: vec![],
+            scope: Scope::All,
+            projects: vec![],
+            indexed: vec![],
             clips: vec![],
             sort: Sort::All,
             selected: 0,

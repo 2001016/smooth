@@ -1,6 +1,11 @@
 //! Ranking for Start and Alt+Tab: accent-blind, pinyin-aware, forgiving, and fast enough to run on every key.
 use pinyin::ToPinyinMulti;
 
+/// Precompute directory initials once, never in the input handler.
+pub fn initials(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).map(|c| c.to_pinyin_multi().and_then(|m| m.into_iter().next()).and_then(|p| p.plain().chars().next()).unwrap_or_else(|| fold(c))).collect()
+}
+
 pub fn fold(c: char) -> char {
     match c.to_lowercase().next().unwrap_or(c) {
         'ą' | 'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ă' => 'a',
@@ -58,32 +63,6 @@ struct Unit {
     literal: char,
     readings: Vec<&'static str>,
     can_start: bool,
-}
-
-/// Han characters that can start with this pinyin initial. Build once per
-/// search process, keeping heteronyms in every applicable bucket.
-pub fn han_initial(letter: u8) -> &'static str {
-    if !letter.is_ascii_alphabetic() {
-        return "";
-    }
-    static CHARS: std::sync::OnceLock<[String; 26]> = std::sync::OnceLock::new();
-    let chars = CHARS.get_or_init(|| {
-        let mut groups: [String; 26] = Default::default();
-        for ch in '\u{3400}'..='\u{9fff}' {
-            if let Some(readings) = ch.to_pinyin_multi() {
-                for py in readings {
-                    if let Some(first @ b'a'..=b'z') = py.plain().bytes().next() {
-                        let bucket = &mut groups[(first - b'a') as usize];
-                        if !bucket.ends_with(ch) {
-                            bucket.push(ch);
-                        }
-                    }
-                }
-            }
-        }
-        groups
-    });
-    &chars[(letter.to_ascii_lowercase() - b'a') as usize]
 }
 
 fn pinyin_units(name: &[char], low: &[char], start: &dyn Fn(usize) -> bool) -> Option<Vec<Unit>> {

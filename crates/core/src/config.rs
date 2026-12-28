@@ -252,9 +252,9 @@ pub struct WeatherCfg {
 #[serde(default)]
 pub struct SearchCfg {
     pub engine: Engine,
+    /// Optional local roots whose subfolders are searchable outside the Windows index.
+    pub project_roots: Vec<String>,
     pub files: bool,
-    pub super_search: bool,
-    pub super_shortcut: String,
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
@@ -383,7 +383,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, super_search: true, super_shortcut: "Ctrl+F".into(), recent: true, all_apps: true }
+        Self { engine: Engine::Google, project_roots: vec![], files: true, recent: true, all_apps: true }
     }
 }
 impl Default for Alerts {

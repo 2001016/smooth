@@ -99,6 +99,16 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "start" => What::Start,
+        "projects" => {
+            let q = "青云山铜矿项目";
+            st.drafts.insert(Field::Search, TextBox::new(q));
+            st.field = Some(Field::Search);
+            for (name, dir) in [("2026-12-5 青云山铜矿项目", "项目库"), ("2025-8-青云山铜矿项目", "归档"), ("青云山铜矿项目可研资料", "技术资料")] {
+                st.projects.push(smooth_platform::files::projects::Project::new(name.into(), format!(r"D:\示例\{dir}\{name}")));
+            }
+            st.results = crate::search::results(st, q);
+            What::Start
+        }
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
             st.field = Some(Field::Search);

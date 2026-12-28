@@ -307,21 +307,7 @@ fn rows(l: &mut List, p: Page) {
                 "",
                 picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
             );
-            l.toggle(tr("Find files"), tr("Uses Everything when available, otherwise Windows Search"), cfg.search.files, |c| c.search.files ^= true);
-            if crate::super_search::available() {
-                let zh = smooth_core::i18n::tag().starts_with("zh");
-                l.toggle(
-                    if zh { "超级搜索" } else { "Super Search" },
-                    if zh { "双击普通胶囊或使用全局快捷键，需开启搜索文件" } else { "Double-click the idle pill or use the global shortcut. Requires Find files." },
-                    cfg.search.super_search,
-                    |c| c.search.super_search ^= true,
-                );
-                if cfg.search.files && cfg.search.super_search {
-                    let key = &cfg.search.super_shortcut;
-                    let disabled = if zh { "未启用" } else { "Disabled" };
-                    l.button(if zh { "超级搜索快捷键" } else { "Super Search shortcut" }, if key.is_empty() { disabled } else { key }, if zh { "修改" } else { "Change" }, Act::EditFileShortcut);
-                }
-            }
+            l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);

@@ -36,7 +36,6 @@ pub enum Ime {
 pub enum Ev {
     Move(isize, i32, i32),
     Leave(isize),
-    Double(isize, i32, i32),
     Press(isize, Button, i32, i32),
     Release(isize, Button, i32, i32),
     /// The mouse was taken away in the middle of a drag.
@@ -74,7 +73,6 @@ pub enum Ev {
 pub enum Call {
     Show = 1,
     Quit = 2,
-    SuperSearch = 3,
 }
 
 thread_local! {
@@ -86,52 +84,6 @@ thread_local! {
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
 }
 
-const SEARCH_HOTKEY: i32 = 0x3250;
-fn chord(text: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
-    let (mods, key) = text.rsplit_once('+')?;
-    let mods = match mods {
-        "Ctrl" => MOD_CONTROL,
-        "Alt" => MOD_ALT,
-        "Ctrl+Shift" => MOD_CONTROL | MOD_SHIFT,
-        "Alt+Shift" => MOD_ALT | MOD_SHIFT,
-        "Ctrl+Alt" => MOD_CONTROL | MOD_ALT,
-        "Ctrl+Alt+Shift" => MOD_CONTROL | MOD_ALT | MOD_SHIFT,
-        _ => return None,
-    };
-    let vk = match key.as_bytes() {
-        [b'A'..=b'Z' | b'0'..=b'9'] => key.as_bytes()[0] as u32,
-        b"Space" => VK_SPACE.0 as u32,
-        _ => {
-            let num = key.strip_prefix('F')?.parse::<u32>().ok()?;
-            if !(1..=11).contains(&num) || key != format!("F{num}") || (num == 4 && mods == MOD_ALT) {
-                return None;
-            }
-            VK_F1.0 as u32 + num - 1
-        }
-    };
-    Some((mods | MOD_NOREPEAT, vk))
-}
-
-pub fn can_set_shortcut(host: isize, text: &str) -> bool {
-    if text.is_empty() || text == "Ctrl+F" {
-        return true;
-    }
-    let Some((mods, vk)) = chord(text) else { return false };
-    unsafe {
-        if RegisterHotKey(Some(hwnd(host)), SEARCH_HOTKEY + 1, mods, vk).is_err() {
-            return false;
-        }
-        let _ = UnregisterHotKey(Some(hwnd(host)), SEARCH_HOTKEY + 1);
-    }
-    true
-}
-pub fn file_hotkey(host: isize, shortcut: &str) -> bool {
-    unsafe {
-        let _ = UnregisterHotKey(Some(hwnd(host)), SEARCH_HOTKEY);
-        let Some((mods, vk)) = chord(shortcut) else { return false };
-        RegisterHotKey(Some(hwnd(host)), SEARCH_HOTKEY, mods, vk).is_ok()
-    }
-}
 pub const WAKE: u32 = WM_APP + 1;
 /// Callback of the reserved strips.
 pub const STRIP: u32 = WM_APP + 2;
@@ -199,12 +151,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 WATCHED.set(0);
                 push(Ev::Leave(me));
             }
-            WM_HOTKEY if w.0 == SEARCH_HOTKEY as usize => push(Ev::Call(Call::SuperSearch)),
-            WM_LBUTTONDBLCLK => {
-                let (sx, sy) = screen(x, y);
-                push(Ev::Double(me, sx, sy));
-            }
-            WM_LBUTTONDOWN => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let (sx, sy) = screen(x, y);
                 push(Ev::Press(me, Button::Left, sx, sy));
             }
@@ -329,11 +276,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
-            _ if m == call && call != 0 => push(Ev::Call(match w.0 {
-                2 => Call::Quit,
-                3 => Call::SuperSearch,
-                _ => Call::Show,
-            })),
+            _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
             _ => return DefWindowProcW(h, m, w, l),
         }
         LRESULT(0)
@@ -557,15 +500,6 @@ pub fn call(c: Call) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn file_shortcuts_require_real_modifiers_and_a_supported_key() {
-        assert_eq!(chord("Ctrl+F"), Some((MOD_CONTROL | MOD_NOREPEAT, VK_F.0.into())));
-        assert_eq!(chord("Alt+Space"), Some((MOD_ALT | MOD_NOREPEAT, VK_SPACE.0.into())));
-        assert!(chord("Ctrl+Alt+Shift+F11").is_some());
-        for key in ["", "F", "Ctrl+", "Alt+F4", "Ctrl+F12", "Win+F", "Ctrl+Ctrl+F", "Ctrl+F3x"] {
-            assert!(chord(key).is_none());
-        }
-    }
     #[test]
     fn utf16_cursor_handles_cjk_and_surrogates() {
         assert_eq!(utf16_to_char_offset("hai'hao", 3), 3);

@@ -70,23 +70,7 @@ impl App {
                     }
                 }
             }
-            Ev::Double(h, x, y) => {
-                // A first Home click can morph the pill into a panel before the second press.
-                if self.first_pill.take() == Some(h)
-                    && self.st.cfg.search.files
-                    && self.st.cfg.search.super_search
-                    && crate::super_search::available()
-                    && !matches!(self.st.pill(), Pill::Toast | Pill::Shot | Pill::Code | Pill::Agents)
-                {
-                    self.super_search();
-                } else {
-                    self.press(h, Button::Left, x, y);
-                }
-            }
-            Ev::Press(h, b, x, y) => {
-                self.first_pill = None;
-                self.press(h, b, x, y);
-            }
+            Ev::Press(h, b, x, y) => self.press(h, b, x, y),
             Ev::Release(h, b, x, y) => self.release(h, b, x, y),
             // Letting go ourselves also reports this, perhaps after the next press.
             Ev::Lost if !win::captured() => self.let_go(),
@@ -461,10 +445,7 @@ impl App {
                 }
                 let at = At { monitor, slot, from, x, y };
                 match button {
-                    Button::Left => {
-                        self.first_pill = (slot == Slot::Bar(Island::Pill) && matches!(spot.act, Act::Toggle(What::Home))).then_some(h);
-                        self.act(spot.act, at);
-                    }
+                    Button::Left => self.act(spot.act, at),
                     Button::Right => {
                         // The menu is about this one, so the card next to the results should be too.
                         if let Act::Result(i) = spot.act {
@@ -625,6 +606,17 @@ impl App {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        if matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Start)) && !self.st.results.is_empty() {
+            self.search_wheel += delta;
+            let steps = self.search_wheel / 120;
+            self.search_wheel %= 120;
+            if steps != 0 {
+                self.show_focus(None);
+                self.st.selected = self.st.selected.saturating_add_signed(-(steps as isize)).min(self.st.results.len() - 1);
+                self.dirty |= topic::SEARCH;
+            }
+            return;
+        }
         let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
         if bar {
             // Fine wheels send many small steps.
@@ -790,6 +782,10 @@ impl App {
     pub fn edited(&mut self, f: Field) {
         match f {
             Field::Search => {
+                self.st.indexed.clear();
+                if self.st.draft(f).trim().is_empty() {
+                    self.st.scope = Scope::All;
+                }
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
                 self.later(Tick::Files, 120);
                 self.dirty |= topic::SEARCH;
@@ -834,10 +830,20 @@ impl App {
                 return;
             }
             _ if self.clips_key(k, ctrl) => return,
+            VK_TAB if ctrl && searching && !menu => {
+                let scopes = crate::search::scopes(&self.st);
+                let i = scopes.iter().position(|s| *s == self.st.scope).unwrap_or(0);
+                self.act(Act::Scope(scopes[(i + if shift { scopes.len() - 1 } else { 1 }) % scopes.len()]), self.keyboard());
+                return;
+            }
+            VK_PRIOR | VK_NEXT if searching && !menu => {
+                self.act(Act::ResultsPage(k == VK_NEXT), self.keyboard());
+                return;
+            }
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
-                let n = self.st.results.len().min(crate::views::start::ROWS);
+                let n = self.st.results.len();
                 if n > 0 {
                     self.st.selected = (self.st.selected + if k == VK_UP { n - 1 } else { 1 }) % n;
                     self.dirty |= topic::SEARCH;
@@ -848,8 +854,8 @@ impl App {
                 if searching {
                     let hit = self.st.results.get(self.st.selected).cloned();
                     if let Some(h) = hit {
-                        let admin = h.more.iter().find(|m| ctrl && matches!(m.2, Act::Admin(_))).map(|m| m.2.clone());
-                        self.act(admin.unwrap_or(h.act), self.keyboard());
+                        let alternate = h.more.iter().find(|m| ctrl && matches!(m.2, Act::Admin(_) | Act::Reveal(_))).map(|m| m.2.clone());
+                        self.act(alternate.unwrap_or(h.act), self.keyboard());
                     }
                 } else if let Some(f) = self.st.field {
                     self.submit(f);
@@ -1039,21 +1045,6 @@ impl App {
         }
     }
 
-    pub fn super_search(&mut self) {
-        self.show_file_search(false);
-    }
-    pub fn show_file_search(&mut self, edit: bool) {
-        if !self.st.cfg.search.files || !self.st.cfg.search.super_search {
-            return;
-        }
-        if self.panel().is_some() {
-            self.close(false);
-        }
-        if self.file_search.show(&self.st.cfg.search, edit, self.link.clone()).is_err() {
-            self.say("Smooth Search", "请将 Smooth.Search.exe 与 smooth.exe 放在同一个目录。");
-        }
-    }
-
     // Keys pressed anywhere, from the hook.
 
     pub fn key(&mut self, k: keys::Key) {
@@ -1076,7 +1067,6 @@ impl App {
         match k {
             Key::Win => toggle(self, What::Start, true),
             Key::Search => toggle(self, What::Start, false),
-            Key::FileSearch => self.super_search(),
             Key::Clips => toggle(self, What::Clips, false),
             Key::Sound => toggle(self, What::Quick(Quick::Sound), false),
             Key::Quick => toggle(self, What::Quick(Quick::Main), false),
