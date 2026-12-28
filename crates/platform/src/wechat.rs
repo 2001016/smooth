@@ -1,9 +1,11 @@
-//! Optional, local Weixin 4 conversation-list and tray previews. Never activate a window, scroll,
-//! open a chat, read the clipboard, or take pixels from the desktop or another process.
+//! Local Weixin 4 previews never open a chat. Only an explicit pill click
+//! starts selection, and only within the verified foreground client.
+mod jump;
 mod row;
 mod unread;
 
 use crate::{image::Pixels, tray, util, wins, Post};
+pub use jump::Target;
 pub use row::Card;
 use row::{List, Marks};
 use smooth_core::wechat::PREVIEW_WAIT;
@@ -41,7 +43,7 @@ impl Source {
         }
     }
 
-    fn read(self, before: Option<&Marks>, dark: bool) -> Option<(Marks, Option<Card>)> {
+    fn frame(self) -> Option<(Pixels, u32)> {
         if !self.available() {
             return None;
         }
@@ -60,6 +62,11 @@ impl Source {
         if !self.available() {
             return None;
         }
+        Some((pixels, dpi))
+    }
+
+    fn read(self, before: Option<&Marks>, dark: bool) -> Option<(Marks, Option<Card>)> {
+        let (pixels, dpi) = self.frame()?;
         let list = List::read(&pixels, dpi)?;
         let marks = list.marks();
         let card = before.and_then(|old| marks.new_row(old)).and_then(|y| list.card(y, dark));

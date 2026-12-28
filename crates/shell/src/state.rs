@@ -191,7 +191,7 @@ pub enum Act {
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
-    WeChat(u32),
+    WeChat(u32, Instant),
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
@@ -269,6 +269,7 @@ impl Timer {
 
 #[derive(Clone)]
 pub struct WeChatPreview {
+    pub target: Option<os::wechat::Target>,
     pub face: Rc<Bitmap>,
     pub lines: Rc<Bitmap>,
     pub tray: bool,
@@ -291,9 +292,13 @@ impl Toast {
             os::notify::Note { id: 0, app: tr("WeChat").into(), aumid: id, title: tr("WeChat").into(), body: tr("New message · Click to open").into(), at: os::util::now(), face: None, link: None };
         Self { note, preview: None, until, to: To::WeChat(pid) }
     }
-    pub fn show_card(&mut self, card: os::wechat::Card) {
+    pub fn show_card(&mut self, source: os::wechat::Source, card: os::wechat::Card) {
+        let target = os::wechat::Target::new(source, &card);
         let bitmap = |p: Pixels| Bitmap::new(p.w, p.h, p.bgra);
-        self.preview = Some(WeChatPreview { face: bitmap(card.face), lines: bitmap(card.lines), tray: card.tray });
+        self.preview = Some(WeChatPreview { target, face: bitmap(card.face), lines: bitmap(card.lines), tray: card.tray });
+    }
+    pub fn accepts_click(&self, pid: u32, until: Instant, now: Instant) -> bool {
+        self.to == To::WeChat(pid) && self.until == until && now < until
     }
 }
 #[derive(Clone, Debug, PartialEq)]

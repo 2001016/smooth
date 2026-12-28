@@ -29,6 +29,10 @@ pub(super) struct Marks {
 }
 
 impl Marks {
+    pub(super) fn positions(&self) -> impl Iterator<Item = i32> + '_ {
+        self.rows.iter().map(|&(y, _)| y)
+    }
+
     /// Missing baseline, changed layout, ambiguous sender or old unread: show no details.
     pub(super) fn new_row(&self, before: &Self) -> Option<i32> {
         if self.layout != before.layout {
@@ -210,6 +214,44 @@ mod tests {
 
     fn marks(p: &Pixels) -> Marks {
         List::read(p, 96).unwrap().marks()
+    }
+
+    #[test]
+    fn click_matches_sender_after_reorder_and_ignores_count_and_body() {
+        let mut p = sample();
+        sender(&mut p, 80, 201);
+        let card = List::read(&p, 96).unwrap().card(80, false).unwrap();
+        let target = crate::wechat::Target::new(crate::wechat::Source { hwnd: 7, pid: 3 }, &card).unwrap();
+        let mut q = sample();
+        sender(&mut q, 80, 55);
+        sender(&mut q, 145, 201);
+        block(&mut q, 118, 183, 86, 9, [75, 75, 75, 255]);
+        block(&mut q, 110, 156, 2, 6, [255; 4]);
+        let find = |p: &Pixels| target.locate(&List::read(p, 96).unwrap());
+        assert_eq!(find(&q), Some(145));
+        sender(&mut q, 210, 201);
+        assert_eq!(find(&q), None);
+        block(&mut q, 118, 227, 36, 12, [228; 4]);
+        assert_eq!(find(&q), Some(145)); // same avatar, different name
+        block(&mut q, 100, 150, 16, 18, [228; 4]);
+        assert_eq!(find(&q), None); // already read
+    }
+
+    #[test]
+    fn tray_badge_matches_only_the_correct_list_contact() {
+        let mut p = sample();
+        sender(&mut p, 80, 60);
+        sender(&mut p, 210, 218);
+        let mut face = Pixels { w: 46, h: 46, bgra: vec![0; 46 * 46 * 4] };
+        block(&mut face, 1, 6, 36, 36, [55, 85, 218, 255]);
+        block(&mut face, 29, 2, 15, 15, [71, 71, 255, 255]);
+        let mut lines = Pixels { w: 65, h: 41, bgra: vec![0; 65 * 41 * 4] };
+        block(&mut lines, 3, 15, 45, 12, [255; 4]);
+        let target = crate::wechat::Target::new(crate::wechat::Source { hwnd: 9, pid: 4 }, &Card { face, lines, tray: true }).unwrap();
+        let find = |p: &Pixels| target.locate(&List::read(p, 96).unwrap());
+        assert_eq!(find(&p), Some(210));
+        block(&mut p, 72, 224, 36, 36, [199, 99, 55, 255]);
+        assert_eq!(find(&p), None);
     }
 
     #[test]

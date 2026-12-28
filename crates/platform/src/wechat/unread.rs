@@ -32,9 +32,12 @@ impl Source {
     }
 }
 
-// Require exactly one normal client and verify it is still minimized or in the tray.
-// Never let a stale taskbar snapshot turn this into an operation on a visible chat.
 fn background(pid: u32) -> bool {
+    client(pid, true).is_some()
+}
+
+// Require exactly one normal client. Ignore the tray callback, login and tool windows.
+pub(super) fn client(pid: u32, hidden_only: bool) -> Option<Source> {
     unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> windows::core::BOOL {
         let (pid, handles) = unsafe { &mut *(l.0 as *mut (u32, Vec<HWND>)) };
         if wins::pid(h) == *pid {
@@ -43,26 +46,27 @@ fn background(pid: u32) -> bool {
         true.into()
     }
     let mut found = (pid, Vec::<HWND>::new());
-    if unsafe { EnumWindows(Some(collect), LPARAM(&mut found as *mut _ as isize)) }.is_err() {
-        return false;
-    }
-    let mut count = 0;
+    unsafe { EnumWindows(Some(collect), LPARAM(&mut found as *mut _ as isize)) }.ok()?;
+    let mut main = None;
     for h in found.1 {
         if !is_qt(&class(h), "QWindowIcon") || !main_title(&wins::title(util::id(h))) {
             continue;
         }
         let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         unsafe {
-            if GetWindowPlacement(h, &mut wp).is_err() || (IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()) {
-                return false;
+            if GetWindowPlacement(h, &mut wp).is_err() || (hidden_only && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()) {
+                return None;
             }
         }
         let r = wp.rcNormalPosition;
         if r.right - r.left >= 540 && r.bottom - r.top >= 340 {
-            count += 1;
+            if main.is_some() {
+                return None;
+            }
+            main = Some(Source { pid, hwnd: util::id(h) });
         }
     }
-    count == 1
+    main
 }
 
 fn visible_popup(pid: u32) -> Option<HWND> {

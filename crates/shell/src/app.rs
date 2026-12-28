@@ -231,6 +231,7 @@ pub struct App {
     wechat_pending: Option<WaitingForWeChat>,
     /// Only follow changes after a confirmed preview. A fallback ends this burst.
     wechat_follow: Option<u32>,
+    pub(crate) wechat_selection: Option<std::sync::Arc<()>>,
     /// How many times in a row the screens could not be set up.
     failed: u32,
     pub tray_click: Option<(usize, Instant)>,
@@ -342,6 +343,7 @@ impl App {
             wechat_reader: None,
             wechat_pending: None,
             wechat_follow: None,
+            wechat_selection: None,
             failed: 0,
             tray_click: None,
             starting: vec![],
@@ -2045,17 +2047,19 @@ impl App {
             })
             .map(|p| p.card);
         if first || card.is_some() {
-            self.show_wechat(pid, id, card);
+            self.show_wechat(source, id, card);
         }
     }
 
-    fn show_wechat(&mut self, pid: u32, id: String, card: Option<os::wechat::Card>) {
+    fn show_wechat(&mut self, source: os::wechat::Source, id: String, card: Option<os::wechat::Card>) {
+        self.wechat_selection = None;
+        let pid = source.pid;
         let until = Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         let mut toast = Toast::wechat(pid, id, until);
         // Never keep requesting popups during a continuous tray blink.
         self.wechat_follow = card.as_ref().is_some_and(|c| !c.tray).then_some(pid);
         if let Some(card) = card {
-            toast.show_card(card);
+            toast.show_card(source, card);
         }
         self.st.toast = Some(toast);
         self.dirty |= topic::NOTES;
@@ -2121,7 +2125,7 @@ impl App {
             self.at(Tick::WeChat, now + wechat::PREVIEW_WAIT);
         } else if fresh {
             // No eligible source. Don't delay an ordinary notification.
-            self.show_wechat(pid, id, None);
+            self.show_wechat(os::wechat::Source { pid, hwnd }, id, None);
         }
     }
 
@@ -2343,6 +2347,7 @@ impl App {
             self.drop_shot();
         }
         if was.alerts != now.alerts {
+            self.wechat_selection = None;
             self.wechat_pending = None;
             self.wechat_follow = None;
             self.cancel(Tick::WeChat);
@@ -2511,6 +2516,17 @@ mod tests {
         assert!(worker.upgrade().is_some());
         drop(finish_wait(&mut pending, None, t + wechat::PREVIEW_WAIT));
         assert!(worker.upgrade().is_none());
+    }
+
+    #[test]
+    fn click_is_bound_to_the_unexpired_pill_not_just_wechat() {
+        let now = Instant::now();
+        let until = now + Duration::from_secs(10);
+        let toast = Toast::wechat(11, "Weixin".into(), until);
+        assert!(toast.accepts_click(11, until, now));
+        assert!(!toast.accepts_click(12, until, now));
+        assert!(!toast.accepts_click(11, until, until));
+        assert!(!toast.accepts_click(11, until - Duration::from_millis(20), now));
     }
 
     #[test]

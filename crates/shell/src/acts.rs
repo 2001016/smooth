@@ -211,20 +211,34 @@ impl App {
                     self.act(Act::Url(link), at);
                 }
             }
-            Act::WeChat(pid) => {
-                // A stale click must not dismiss a newer toast or start a second client.
-                if !self.st.toast.as_ref().is_some_and(|t| t.to == To::WeChat(pid)) {
+            Act::WeChat(pid, until) => {
+                let Some(toast) = self.st.toast.as_ref().filter(|t| t.accepts_click(pid, until, Instant::now())) else {
                     return;
-                }
+                };
+                let target = toast.preview.as_ref().and_then(|p| p.target.clone());
+                self.wechat_selection = None;
                 self.dismiss(0);
-                if !util::process_path(pid).is_some_and(|path| smooth_core::wechat::executable(&path)) {
+                if self.run.hands_off || !util::process_path(pid).is_some_and(|path| smooth_core::wechat::executable(&path)) {
                     return;
                 }
-                if let Some(h) = self.st.wins.iter().find(|w| w.pid == pid && wins::pid(util::hwnd(w.hwnd)) == pid).map(|w| w.hwnd) {
+                let main = smooth_platform::wechat::Source::main(pid);
+                if let Some(s) = main.filter(|s| s.on_desktop()) {
                     self.close(false);
-                    wins::activate(h);
+                    wins::activate(s.hwnd);
                 } else if let Some(index) = self.st.tray.iter().position(|icon| tray::owner_pid(icon) == pid) {
                     self.tray_icon(index, at, tray::Click::Double);
+                } else if let Some(w) = self.st.wins.iter().find(|w| w.pid == pid && wins::pid(util::hwnd(w.hwnd)) == pid) {
+                    let h = w.hwnd;
+                    self.close(false);
+                    wins::activate(h);
+                    return;
+                } else {
+                    return;
+                }
+                if let (Some(target), Some(main)) = (target, main) {
+                    let ticket = std::sync::Arc::new(());
+                    target.select_after_open(main, std::sync::Arc::downgrade(&ticket));
+                    self.wechat_selection = Some(ticket);
                 }
             }
             Act::NoteOpen(id) => {
