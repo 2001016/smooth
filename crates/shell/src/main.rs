@@ -14,6 +14,7 @@ mod pick;
 mod render;
 mod search;
 mod state;
+mod super_search;
 mod surface;
 mod take;
 mod ui;
@@ -30,6 +31,7 @@ use windows::Win32::UI::HiDpi::*;
 const HELP: &str = "smooth [option]
   (nothing)     start, or open the settings of the running copy
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
+  --super-search  open file search in the running shell
   --quit        end the running copy
   --restore     bring the Windows taskbar back
   --install     copy to your programs, with a shortcut
@@ -67,6 +69,9 @@ fn main() {
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
         "--restore" => taskbar::restore(),
+        "--super-search" => {
+            let _ = win::call(win::Call::SuperSearch);
+        }
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
             if let Some(pid) = win::call(win::Call::Quit) {

@@ -40,6 +40,20 @@ fn send(h: HWND, msg: u32, w: usize, l: isize) -> bool {
 
 /// None means the Windows index should take over. An empty reply is a successful search.
 pub fn search(query: &str, max: usize) -> Option<Vec<Hit>> {
+    let mut filter = terms(query);
+    if !filter.is_empty() {
+        for path in OF_NO_USE {
+            filter.push_str(&format!(" !\"{path}\""));
+        }
+    }
+    let mut hits = raw(&filter, max, DATE_MODIFIED_DESCENDING, TIMEOUT_MS)?;
+    hits.retain(|h| !OF_NO_USE.iter().any(|p| h.path.contains(p)));
+    Some(hits)
+}
+
+/// The dedicated finder speaks native Everything syntax. Never pass a Start
+/// menu query here without quoting it first.
+pub(super) fn raw(filter: &str, max: usize, sort: u32, timeout_ms: u32) -> Option<Vec<Hit>> {
     unsafe {
         let server = [w!("EVERYTHING_TASKBAR_NOTIFICATION"), w!("EVERYTHING_TASKBAR_NOTIFICATION_(1.5a)")]
             .into_iter()
@@ -52,7 +66,7 @@ pub fn search(query: &str, max: usize) -> Option<Vec<Hit>> {
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(receive), hInstance: instance, lpszClassName: class, ..Default::default() });
         });
         let h = CreateWindowExW(Default::default(), class, None, Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(instance), None).ok()?;
-        let hits = request(server, h, query, max);
+        let hits = request(server, h, filter, max, sort, timeout_ms);
         let _ = DestroyWindow(h);
         hits
     }
@@ -66,17 +80,13 @@ fn terms(query: &str) -> String {
     words(query).map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" ")
 }
 
-fn request(server: HWND, h: HWND, query: &str, max: usize) -> Option<Vec<Hit>> {
-    let mut filter = terms(query);
+fn request(server: HWND, h: HWND, filter: &str, max: usize, sort: u32, timeout_ms: u32) -> Option<Vec<Hit>> {
     if filter.is_empty() || max == 0 {
         return Some(vec![]);
     }
-    for path in OF_NO_USE {
-        filter.push_str(&format!(" !\"{path}\""));
-    }
     // QUERY2W uses 32-bit handles even on Win64. Echo the reply window as the query ID.
     let id = h.0 as u32;
-    let header = [id, id, 0, 0, u32::try_from(max).ok()?, FULL_PATH_AND_NAME, DATE_MODIFIED_DESCENDING];
+    let header = [id, id, 0, 0, u32::try_from(max).ok()?, FULL_PATH_AND_NAME, sort];
     let mut bytes: Vec<u8> = header.into_iter().flat_map(u32::to_le_bytes).collect();
     bytes.extend(filter.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
     let data = COPYDATASTRUCT { dwData: QUERY2W, cbData: bytes.len().try_into().ok()?, lpData: bytes.as_mut_ptr().cast() };
@@ -84,7 +94,7 @@ fn request(server: HWND, h: HWND, query: &str, max: usize) -> Option<Vec<Hit>> {
     if !send(server, WM_COPYDATA, h.0 as usize, &data as *const _ as isize) {
         return None;
     }
-    let deadline = Instant::now() + Duration::from_millis(TIMEOUT_MS.into());
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.into());
     loop {
         // PeekMessage dispatches sent messages, including the reply, before looking at the queue.
         unsafe {
@@ -126,7 +136,7 @@ fn parse(data: &[u8], max: usize) -> Option<Vec<Hit>> {
         }
         let Ok(path) = String::from_utf16(&units) else { continue };
         let file = Path::new(&path);
-        if !file.is_absolute() || OF_NO_USE.iter().any(|p| path.contains(p)) {
+        if !file.is_absolute() {
             continue;
         }
         if let Some(name) = file.file_name() {

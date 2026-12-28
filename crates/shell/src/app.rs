@@ -200,6 +200,8 @@ pub struct App {
     /// Parts of a wheel step not used yet.
     pub turned: i32,
     pub grab: crate::input::Grab,
+    pub first_pill: Option<isize>,
+    pub file_search: crate::super_search::Search,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
     /// What the place with the focus is called.
@@ -323,6 +325,8 @@ impl App {
             key_used: false,
             turned: 0,
             grab: crate::input::Grab::None,
+            first_pill: None,
+            file_search: Default::default(),
             focus_tray: false,
             focus: None,
             focus_name: String::new(),
@@ -841,6 +845,7 @@ impl App {
                 self.save();
             }
             Ev::Call(Call::Quit) => self.quit(),
+            Ev::Call(Call::SuperSearch) => self.super_search(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
@@ -1361,6 +1366,7 @@ impl App {
         let g = &self.st.cfg.general;
         let on = !self.run.trial && !self.game;
         let win_only = !self.run.trial && self.game && g.win_key;
+        win::file_hotkey(self.host, on && self.st.cfg.search.super_search && self.st.cfg.search.files && crate::super_search::available());
         keys::WIN_ONLY.store(win_only, Relaxed);
         keys::WIN.store(on && g.win_key, Relaxed);
         let alt_tab = !self.run.trial && g.alt_tab;
@@ -2339,6 +2345,9 @@ impl App {
             let g = &c.general;
             (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.home.notifications, c.bar.reserve_space, c.bar.hide)
         };
+        if was.search != now.search {
+            self.take_keys();
+        }
         if g(&was) != g(&now) {
             self.take_over();
             self.look_around();

@@ -1,6 +1,8 @@
 //! Existing file indexes. Everything covers all its drives in one query, Windows in two stages.
 mod everything;
+mod finder;
 pub use everything::search as everything;
+pub use finder::super_search;
 
 use windows::core::*;
 use windows::Storage::Search::*;

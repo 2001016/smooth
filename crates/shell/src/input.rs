@@ -70,7 +70,23 @@ impl App {
                     }
                 }
             }
-            Ev::Press(h, b, x, y) => self.press(h, b, x, y),
+            Ev::Double(h, x, y) => {
+                // A first Home click can morph the pill into a panel before the second press.
+                if self.first_pill.take() == Some(h)
+                    && self.st.cfg.search.files
+                    && self.st.cfg.search.super_search
+                    && crate::super_search::available()
+                    && !matches!(self.st.pill(), Pill::Toast | Pill::Shot | Pill::Code | Pill::Agents)
+                {
+                    self.super_search();
+                } else {
+                    self.press(h, Button::Left, x, y);
+                }
+            }
+            Ev::Press(h, b, x, y) => {
+                self.first_pill = None;
+                self.press(h, b, x, y);
+            }
             Ev::Release(h, b, x, y) => self.release(h, b, x, y),
             // Letting go ourselves also reports this, perhaps after the next press.
             Ev::Lost if !win::captured() => self.let_go(),
@@ -445,7 +461,10 @@ impl App {
                 }
                 let at = At { monitor, slot, from, x, y };
                 match button {
-                    Button::Left => self.act(spot.act, at),
+                    Button::Left => {
+                        self.first_pill = (slot == Slot::Bar(Island::Pill) && matches!(spot.act, Act::Toggle(What::Home))).then_some(h);
+                        self.act(spot.act, at);
+                    }
                     Button::Right => {
                         // The menu is about this one, so the card next to the results should be too.
                         if let Act::Result(i) = spot.act {
@@ -1017,6 +1036,18 @@ impl App {
                     win::caret(s.input, r.x as i32 - s.input_bounds.0, r.y as i32 - s.input_bounds.1, r.h as i32);
                 }
             }
+        }
+    }
+
+    pub fn super_search(&mut self) {
+        if !self.st.cfg.search.files || !self.st.cfg.search.super_search {
+            return;
+        }
+        if self.panel().is_some() {
+            self.close(false);
+        }
+        if self.file_search.show(self.st.cfg.search.recent).is_err() {
+            self.say("Smooth Search", "请将 Smooth.Search.exe 与 smooth.exe 放在同一个目录。");
         }
     }
 

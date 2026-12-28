@@ -3,6 +3,22 @@
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
 <p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
 
+## Smooth 超级搜索 · Windows 11 x64
+
+按 **Alt + 空格** 或双击平时显示的胶囊打开双栏文件搜索。微信消息、验证码和截图保留各自的操作。按 Win 仍打开原来的开始菜单。在「设置 → 开始和搜索」中开启「搜索文件」和「超级搜索」。若其他程序占用了快捷键，可用双击或在 Smooth 已运行时执行 `smooth.exe --super-search`。
+
+| 操作 | 用法 |
+| --- | --- |
+| 查找 | 输入文件名、2 至 12 个连续拼音首字母（如 `tkcbcs` 匹配“铜矿成本测算”），或 Everything 原生表达式（如 `ext:xlsx 铜矿`、`size:>10mb`）。高级语法和拼音检索需要 Everything 桌面端及就绪的索引，无法连接时回退到 Windows 文件名搜索。 |
+| 筛选与排序 | 点击文件、文件夹、Excel、Word、PDF 或图片。排序可选相关度、修改时间、大小和名称。每次显示 100 条，可增至 500 条。 |
+| 预览 | 单击或上下键选中，Tab 放大或还原，PageUp / PageDown 翻 PDF 或切换工作表。DOCX 预览正文，XLSX 显示最多 32 行 × 12 列的已保存值，未重算公式。Office、图片和 PDF 单文件预览上限 32 MB。旧版 DOC 和 XLS 可用关联软件打开。 |
+| 使用文件 | 双击或 Enter 打开，Ctrl + Enter 定位，Ctrl + C 在未选中文字时复制路径。拖到支持文件的目标窗口可复制文件。程序、脚本和未列入支持范围的文件只定位。 |
+| 首页 | Ctrl + P 切换置顶。空查询合并置顶、常用和最近项目。关闭「显示最近文件」只显示置顶，不再新增使用记录。清除使用记录会保留置顶和 Windows 自身的最近项目。 |
+
+程序通过本机管道连接搜索界面。搜索模块不把查询和文档内容写进历史。置顶路径、最近打开的路径与次数保存在 `%LOCALAPPDATA%\Smooth\supersearch.json`。预览不启动 Office，不执行宏，跳过远程链接和云端占位文件。
+
+在 Windows 11 x64 上用 `cargo build --release --locked -p smooth-shell` 编译。构建脚本使用系统 .NET Framework 4.8 的 C# 编译器和 Windows 元数据。**发行时把 `smooth.exe` 和 `Smooth.Search.exe` 放在同一目录**，启动前者。后者由 Smooth 按需调用。上游自动更新可能替换此分支的功能。
+
 ## 微信增强版 · 办公功能
 
 此分支保留微信胶囊，另外集成下列社区改动。上方 Download 和应用内的上游更新仍指向原版。请保留当前分支编译的程序，以便在安装原版后切回。
@@ -14,7 +30,7 @@
 | 拖动胶囊 | 关闭展开的面板，按住胶囊左右拖过其他组件的中心即可调整顺序。截图显示期间优先拖出图片。 | [MrCrafter32 · #1119](https://github.com/fursonek/smooth/pull/1119) |
 | Everything 文件搜索 | 开启「搜索文件」后，优先通过本机 IPC 查询已就绪的 Everything 1.4.1+ 桌面端。仅运行索引服务时会改用 Windows 搜索。有效的空结果不会重复查询。 | [damian5602 · #462](https://github.com/fursonek/smooth/pull/462) |
 
-配置文件中对应的开关为 `[bar]` 下的 `click_shows_windows = true` 及 `[search]` 下的 `files = true`。拼音匹配用于应用和窗口标题，文件名沿用索引程序的搜索规则。多窗口点选默认关闭，可按需启用。
+配置文件中对应的开关为 `[bar]` 下的 `click_shows_windows = true` 及 `[search]` 下的 `files = true`、`super_search = true`。开始菜单的拼音匹配用于应用和窗口标题，文件首字母搜索请用超级搜索。多窗口点选默认关闭，可按需启用。
 
 ## 微信胶囊提醒
 

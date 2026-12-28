@@ -36,6 +36,7 @@ pub enum Ime {
 pub enum Ev {
     Move(isize, i32, i32),
     Leave(isize),
+    Double(isize, i32, i32),
     Press(isize, Button, i32, i32),
     Release(isize, Button, i32, i32),
     /// The mouse was taken away in the middle of a drag.
@@ -73,6 +74,7 @@ pub enum Ev {
 pub enum Call {
     Show = 1,
     Quit = 2,
+    SuperSearch = 3,
 }
 
 thread_local! {
@@ -84,6 +86,15 @@ thread_local! {
     static IDS: Cell<[u32; 3]> = const { Cell::new([0; 3]) };
 }
 
+const SEARCH_HOTKEY: i32 = 0x3250;
+pub fn file_hotkey(host: isize, on: bool) {
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd(host)), SEARCH_HOTKEY);
+        if on {
+            let _ = RegisterHotKey(Some(hwnd(host)), SEARCH_HOTKEY, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0.into());
+        }
+    }
+}
 pub const WAKE: u32 = WM_APP + 1;
 /// Callback of the reserved strips.
 pub const STRIP: u32 = WM_APP + 2;
@@ -151,7 +162,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 WATCHED.set(0);
                 push(Ev::Leave(me));
             }
-            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            WM_HOTKEY if w.0 == SEARCH_HOTKEY as usize => push(Ev::Call(Call::SuperSearch)),
+            WM_LBUTTONDBLCLK => {
+                let (sx, sy) = screen(x, y);
+                push(Ev::Double(me, sx, sy));
+            }
+            WM_LBUTTONDOWN => {
                 let (sx, sy) = screen(x, y);
                 push(Ev::Press(me, Button::Left, sx, sy));
             }
@@ -276,7 +292,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
-            _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
+            _ if m == call && call != 0 => push(Ev::Call(match w.0 {
+                2 => Call::Quit,
+                3 => Call::SuperSearch,
+                _ => Call::Show,
+            })),
             _ => return DefWindowProcW(h, m, w, l),
         }
         LRESULT(0)
