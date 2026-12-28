@@ -554,3 +554,6 @@ km/h = km/h
 10 s = 10 秒
 20 s = 20 秒
 Auto = 自動
+WeChat = WeChat
+Alert when the window or tray icon flashes = ウィンドウやトレイアイコンの点滅を通知
+New message · Click to open = 新着メッセージ · クリックして開く

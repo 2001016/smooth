@@ -19,6 +19,7 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
 use smooth_core::usage::{self, Turn};
+use smooth_core::wechat;
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
@@ -208,6 +209,7 @@ pub struct App {
     used: (String, i64),
     /// The last notification shown, and when.
     said: (String, Instant),
+    wechat: wechat::Signals,
     /// How many times in a row the screens could not be set up.
     failed: u32,
     pub tray_click: Option<(usize, Instant)>,
@@ -315,6 +317,7 @@ impl App {
             listening: None,
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
+            wechat: wechat::Signals::default(),
             failed: 0,
             tray_click: None,
             starting: vec![],
@@ -826,6 +829,10 @@ impl App {
             return;
         }
         if code == FLASH {
+            // The taskbar's attention flag can remain set across several distinct messages.
+            if h != self.st.active {
+                self.wechat_signal(h, None);
+            }
             if h != self.st.active && self.st.attention.insert(h) {
                 self.dirty |= topic::APPS;
                 if let Some(id) = self.st.owner.get(&h).cloned() {
@@ -909,6 +916,12 @@ impl App {
             self.screen_time();
             self.st.active = h;
             self.st.attention.remove(&h);
+            let pid = wins::pid(util::hwnd(h));
+            self.wechat.foreground(pid);
+            if self.st.toast.as_ref().is_some_and(|t| t.to == To::WeChat(pid)) {
+                self.st.toast = None;
+                self.dirty |= topic::NOTES;
+            }
             self.dirty |= topic::APPS;
         }
         self.used.0 = self.st.owner.get(&h).cloned().unwrap_or_default();
@@ -1840,6 +1853,9 @@ impl App {
     }
     /// Let the pill say something.
     pub fn toast(&mut self, n: notify::Note) {
+        if wechat::sender(&n.aumid) || wechat::sender(&n.app) || self.st.app(&n.aumid).is_some_and(|app| wechat::executable(&app.target)) {
+            self.wechat.native(Instant::now());
+        }
         // The same thing said twice: by a program and by the phone, or as a balloon that Windows
         // turns into a notification.
         let text = format!("{}\n{}", n.title, n.body);
@@ -1937,9 +1953,57 @@ impl App {
         }
     }
 
+    /// WeChat sometimes only flashes its taskbar button or its notification-area icon.
+    /// Use the existing shell events, without inspecting chats or polling the desktop.
+    fn wechat_signal(&mut self, hwnd: isize, tray_uid: Option<u32>) {
+        let alerts = &self.st.cfg.alerts;
+        if !alerts.wechat || !alerts.in_pill {
+            return;
+        }
+        let pid = wins::pid(util::hwnd(hwnd));
+        if pid == 0 || pid == wins::pid(util::hwnd(wins::foreground())) {
+            return;
+        }
+        let Some(exe) = util::process_path(pid).filter(|path| wechat::executable(path)) else { return };
+        let now = Instant::now();
+        let fresh = match tray_uid {
+            Some(uid) => self.wechat.tray(pid, hwnd, uid, now),
+            None => self.wechat.flash(pid, now),
+        };
+        if !fresh {
+            return;
+        }
+        let id = self
+            .st
+            .wins
+            .iter()
+            .find(|w| w.pid == pid)
+            .and_then(|w| self.st.owner.get(&w.hwnd))
+            .or_else(|| self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map(|a| &a.id))
+            .cloned()
+            .unwrap_or(exe);
+        if !wechat::enabled(alerts, &id, self.quiet()) || self.st.toast.as_ref().is_some_and(|t| t.to == To::Sender && (t.note.aumid == id || wechat::sender(&t.note.app))) {
+            return;
+        }
+        let until = now + Duration::from_secs(alerts.seconds as u64);
+        self.st.toast = Some(Toast::wechat(pid, id, until));
+        self.dirty |= topic::NOTES;
+    }
+
     fn tray(&mut self, e: tray::Event) {
         match e {
             tray::Event::Icons(v) => {
+                if self.st.cfg.alerts.wechat && self.st.cfg.alerts.in_pill {
+                    for icon in &v {
+                        // Ignore known unrelated programs cheaply. GUID icons need the process check.
+                        if icon.pin_key.starts_with("app:") && !icon.pin_key.starts_with("app:weixin:") && !icon.pin_key.starts_with("app:wechat:") {
+                            continue;
+                        }
+                        if icon.changed_picture(&self.st.tray) {
+                            self.wechat_signal(icon.hwnd, Some(icon.uid));
+                        }
+                    }
+                }
                 let mut icons = self.st.icons.borrow_mut();
                 icons.retain(|k, _| !k.starts_with("tray:"));
                 for (i, t) in v.iter().enumerate() {
@@ -2142,6 +2206,10 @@ impl App {
         }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
+        }
+        if self.st.toast.as_ref().is_some_and(|t| matches!(t.to, To::WeChat(_)) && !wechat::enabled(&now.alerts, &t.note.aumid, self.quiet())) {
+            self.st.toast = None;
+            self.dirty |= topic::NOTES;
         }
         if was.weather.town != now.weather.town {
             self.st.weather = None;

@@ -555,3 +555,6 @@ km/h = km/h
 10 s = 10 giây
 20 s = 20 giây
 Auto = Tự động
+WeChat = WeChat
+Alert when the window or tray icon flashes = Báo khi cửa sổ hoặc biểu tượng khay nhấp nháy
+New message · Click to open = Tin nhắn mới · Nhấp để mở

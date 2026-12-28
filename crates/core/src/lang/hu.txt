@@ -552,3 +552,6 @@ km/h = km/h
 10 s = 10 mp
 20 s = 20 mp
 Auto = Auto
+WeChat = WeChat
+Alert when the window or tray icon flashes = Jelzés az ablak vagy a tálcaikon villogásakor
+New message · Click to open = Új üzenet · Kattints a megnyitáshoz

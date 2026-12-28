@@ -554,3 +554,6 @@ km/h = km/h
 10 s = 10 秒
 20 s = 20 秒
 Auto = 自动
+WeChat = 微信
+Alert when the window or tray icon flashes = 微信窗口或托盘图标闪烁时，在胶囊中提醒
+New message · Click to open = 有新消息，点击查看

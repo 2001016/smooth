@@ -551,3 +551,6 @@ km/h = км/ч
 10 s = 10 с
 20 s = 20 с
 Auto = Авто
+WeChat = WeChat
+Alert when the window or tray icon flashes = Сообщать о мигании окна или значка в трее
+New message · Click to open = Новое сообщение · Нажмите, чтобы открыть

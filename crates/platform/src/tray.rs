@@ -25,6 +25,9 @@ pub struct Icon {
     pub tip: String,
     pub image: Option<std::sync::Arc<Pixels>>,
     pub hidden: bool,
+    // Some programs blink by alternating a null HICON and the regular one.
+    // Keep the last good image for the bar throughout the blink.
+    blank: bool,
     callback: u32,
     version: u32,
 }
@@ -32,6 +35,18 @@ pub struct Icon {
 impl Icon {
     pub fn available(&self) -> bool {
         !self.hidden && !self.of_windows() && self.image.is_some()
+    }
+
+    /// An existing tray icon changed visually. The host keeps the same Arc for identical
+    /// pixels, so unrelated updates don't need another comparison of the bitmaps.
+    pub fn changed_picture(&self, previous: &[Icon]) -> bool {
+        let Some(old) = previous.iter().find(|i| (i.guid, i.hwnd, i.uid) == (self.guid, self.hwnd, self.uid)) else { return false };
+        self.hidden != old.hidden
+            || self.blank != old.blank
+            || match (&self.image, &old.image) {
+                (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b),
+                _ => false,
+            }
     }
 
     /// Volume, network, battery and notifications, which Windows itself puts there.
@@ -183,7 +198,10 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
                 o.tip = r.tip.clone();
             }
             if r.flags & NIF_ICON.0 != 0 {
-                if let Some(p) = image(r.hicon) {
+                if r.hicon == 0 {
+                    o.blank = o.image.is_some();
+                } else if let Some(p) = image(r.hicon) {
+                    o.blank = false;
                     if o.image.as_deref() != Some(&p) {
                         o.image = Some(p.into());
                     }
@@ -593,6 +611,22 @@ pub fn double_click_time() -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tray_attention_ignores_registration_reordering_and_tooltips() {
+        let mut icon = Icon { hwnd: 31, uid: 4, image: Some(Pixels { w: 1, h: 1, bgra: vec![0; 4] }.into()), ..Default::default() };
+        assert!(!icon.changed_picture(&[]));
+        let old = [Icon::default(), icon.clone()];
+        icon.tip = "changed".into();
+        assert!(!icon.changed_picture(&old));
+        icon.hidden = true;
+        assert!(icon.changed_picture(&old));
+        icon.hidden = false;
+        icon.image = Some(Pixels { w: 1, h: 1, bgra: vec![255; 4] }.into());
+        assert!(icon.changed_picture(&old));
+        icon.uid += 1;
+        assert!(!icon.changed_picture(&old));
+    }
+
     fn wire(what: u32, uid: u32, flags: u32, tip: &str) -> Vec<u8> {
         let mut b = vec![0u8; 8 + 956];
         let mut put = |at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
@@ -607,6 +641,23 @@ mod tests {
         }
         b
     }
+    #[test]
+    fn a_null_icon_blinks_without_losing_the_last_good_image() {
+        let pixels = || Pixels { w: 1, h: 1, bgra: vec![255; 4] };
+        let mut list = vec![Icon { hwnd: -256, uid: 7, image: Some(pixels().into()), ..Icon::default() }];
+        let original = list.clone();
+        let mut request = parse(&wire(MODIFY, 7, NIF_ICON.0, "")).unwrap();
+        assert_eq!(apply(&mut list, &request, |_| None, drop), Some(true));
+        assert!(list[0].changed_picture(&original));
+        assert!(list[0].available());
+        assert_eq!(apply(&mut list, &request, |_| None, drop), Some(false));
+        let blank = list.clone();
+        request.hicon = 1;
+        assert_eq!(apply(&mut list, &request, |_| Some(pixels()), drop), Some(true));
+        assert!(list[0].changed_picture(&blank));
+        assert!(!list[0].changed_picture(&original));
+    }
+
     #[test]
     fn life_of_an_icon() {
         let mut l = vec![];

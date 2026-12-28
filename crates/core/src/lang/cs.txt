@@ -552,3 +552,6 @@ km/h = km/h
 10 s = 10 s
 20 s = 20 s
 Auto = Auto
+WeChat = WeChat
+Alert when the window or tray icon flashes = Upozornit při blikání okna nebo ikony v liště
+New message · Click to open = Nová zpráva · Kliknutím otevřít

@@ -552,3 +552,6 @@ km/h = km/h
 10 s = 10 s
 20 s = 20 s
 Auto = Auto
+WeChat = WeChat
+Alert when the window or tray icon flashes = Bei blinkendem Fenster oder Infobereichssymbol melden
+New message · Click to open = Neue Nachricht · Zum Öffnen klicken

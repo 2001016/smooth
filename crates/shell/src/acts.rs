@@ -211,6 +211,22 @@ impl App {
                     self.act(Act::Url(link), at);
                 }
             }
+            Act::WeChat(pid) => {
+                // A stale click must not dismiss a newer toast or start a second client.
+                if !self.st.toast.as_ref().is_some_and(|t| t.to == To::WeChat(pid)) {
+                    return;
+                }
+                self.dismiss(0);
+                if !util::process_path(pid).is_some_and(|path| smooth_core::wechat::executable(&path)) {
+                    return;
+                }
+                if let Some(h) = self.st.wins.iter().find(|w| w.pid == pid && wins::pid(util::hwnd(w.hwnd)) == pid).map(|w| w.hwnd) {
+                    self.close(false);
+                    wins::activate(h);
+                } else if let Some(index) = self.st.tray.iter().position(|icon| tray::owner_pid(icon) == pid) {
+                    self.tray_icon(index, at, tray::Click::Double);
+                }
+            }
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
                 self.dismiss(id);

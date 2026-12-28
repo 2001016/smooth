@@ -3,6 +3,17 @@
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
 <p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
 
+## 微信胶囊提醒
+
+本分支在 Smooth 0.6.0 上增加了 Windows 微信提醒。上方 Download 链接指向原版。要体验本分支，请在 Windows 上运行 `cargo build --release --locked -p smooth-shell`，退出旧版后打开 `target\release\smooth.exe`。
+
+- 在 **设置 → 通知** 中开启「在胶囊中显示」和「微信」。微信开关默认开启，也可在配置文件的 `[alerts]` 下设置 `wechat = false` 关闭补充提醒。Windows 原生通知仍沿用原有设置。
+- 让微信退到后台，收到一条非免打扰消息时观察胶囊。Smooth 监听 `Weixin.exe` 和 `WeChat.exe` 的窗口闪烁或托盘图标连续变化。托盘检测需要 Smooth 接管任务栏，预览模式 `--try` 不接管托盘。
+- 只有闪烁信号时，胶囊显示「微信 · 有新消息，点击查看」。点击会尝试切回发出提醒的微信进程。持续闪烁合并为一次提醒，勿扰和专注期间保持安静。
+- 此功能不读取微信聊天记录。仅凭闪烁无法判断联系人、正文或未读条数，其他引起闪烁的操作也可能触发提醒。如果微信既不发系统通知，也不闪烁，胶囊就收不到信号。
+
+可通过 `smooth.exe --render pill-wechat preview.png zh-cn` 预览样式。实际收信时请分别测试最小化窗口和缩到托盘两种状态。
+
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
 Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program

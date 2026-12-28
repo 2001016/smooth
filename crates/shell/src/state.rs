@@ -191,6 +191,7 @@ pub enum Act {
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
+    WeChat(u32),
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
@@ -274,10 +275,20 @@ pub struct Toast {
     /// Where a click leads.
     pub to: To,
 }
+impl Toast {
+    pub fn wechat(pid: u32, id: String, until: Instant) -> Self {
+        use smooth_core::i18n::tr;
+        let note =
+            os::notify::Note { id: 0, app: tr("WeChat").into(), aumid: id, title: tr("WeChat").into(), body: tr("New message · Click to open").into(), at: os::util::now(), face: None, link: None };
+        Self { note, until, to: To::WeChat(pid) }
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
     /// Whoever sent it.
     Sender,
+    /// The running client that flashed, even when it has no taskbar window.
+    WeChat(u32),
     /// A thread of T3 Code.
     Thread(String),
     Update,
