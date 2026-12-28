@@ -119,10 +119,17 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
     }
     for a in &st.apps {
-        if let Some(s) = search::score(q, &a.name) {
+        let portable = a.id == a.target && a.id.contains(":\\");
+        let stem = portable.then(|| std::path::Path::new(&a.name).file_stem()?.to_str()).flatten();
+        let score = search::score(q, stem.filter(|s| s.eq_ignore_ascii_case(q)).unwrap_or(&a.name));
+        if let Some(s) = score {
             // Something already open or pinned is more likely to be meant.
             let known = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
-            v.push(app_hit(st, &a.id, s + known));
+            let mut app = app_hit(st, &a.id, s + known);
+            if portable {
+                app.sub = a.target.clone();
+            }
+            v.push(app);
         }
     }
     let commands: [(&'static str, char, Act); 13] = [
@@ -168,6 +175,16 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     v.push(hit(q, &tr("Search with {}").replace("{}", e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40));
     if st.cfg.search.files && matches!(st.scope, Scope::All | Scope::Folders | Scope::Files) {
         let mut seen = std::collections::HashSet::new();
+        if st.scope == Scope::All {
+            // A desktop executable can also arrive from Windows Search.
+            for h in &v {
+                if let Act::Launch(id) = &h.act {
+                    if id.contains(":\\") {
+                        seen.insert(id.to_lowercase());
+                    }
+                }
+            }
+        }
         let mut add = |file: &smooth_platform::files::Hit, score: i32| {
             if (st.scope == Scope::Folders && !file.folder) || (st.scope == Scope::Files && file.folder) {
                 return;
@@ -239,6 +256,24 @@ mod tests {
             assert!(score(label).is_some() && score(english).is_some());
         }
         assert!(command_score("sz", "设置", "Settings", &Act::Open(What::Settings(Page::General))).is_some());
+    }
+    #[test]
+    fn mixed_case_portable_app_precedes_archives_and_is_not_repeated() {
+        let mut st = state();
+        let path = r"C:\Desktop\geek.exe";
+        st.apps.push(smooth_platform::apps::App { id: path.into(), name: "geek.exe".into(), target: path.into(), ..Default::default() });
+        st.indexed.push(smooth_platform::files::Hit { name: "geek_1.zip".into(), path: r"C:\Downloads\geek_1.zip".into(), folder: false });
+        st.indexed.push(smooth_platform::files::Hit { name: "geek.exe".into(), path: path.to_ascii_uppercase(), folder: false });
+        for q in ["geek", "geeK", "GEEK", "GeEk", "GEEK.EXE"] {
+            for scope in [Scope::All, Scope::Apps] {
+                st.scope = scope;
+                let hits = results(&st, q);
+                assert!(matches!(&hits[0].act, Act::Launch(id) if id == path));
+                assert_eq!(hits.iter().filter(|h| h.title == "geek.exe" && h.kind != tr("Web")).count(), 1);
+            }
+            st.scope = Scope::Files;
+            assert!(results(&st, q).iter().any(|h| h.title == "geek.exe"));
+        }
     }
     #[test]
     fn the_obvious_answer_comes_first() {

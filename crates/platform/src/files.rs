@@ -38,8 +38,15 @@ fn home() -> Option<String> {
 }
 /// The question to the index: every word somewhere in the name.
 fn names(query: &str) -> Option<String> {
-    let words: Vec<String> = query.split_whitespace().map(|w| w.replace(['"', '*', '(', ')', ':'], "")).filter(|w| !w.is_empty()).collect();
+    // Fold Latin keystrokes in the index filter only. Keep the original query for
+    // async response matching, display, web searches and case-sensitive URLs.
+    let words: Vec<String> = query.split_whitespace().map(|w| w.replace(['"', '*', '(', ')', ':'], "").to_ascii_lowercase()).filter(|w| !w.is_empty()).collect();
     (!words.is_empty()).then(|| words.iter().map(|w| format!("System.FileName:~=\"{w}\"")).collect::<Vec<_>>().join(" AND "))
+}
+#[test]
+fn index_ignores_shift_and_caps_lock() {
+    assert_eq!(names("geeK"), names("geek"));
+    assert_eq!(names("GEEK.ExE 项目"), names("geek.exe 项目"));
 }
 fn find(dir: &str, filter: &str, max: usize) -> Result<Vec<Hit>> {
     let o = QueryOptions::new()?;

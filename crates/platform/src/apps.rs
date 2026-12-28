@@ -103,7 +103,38 @@ pub fn installed() -> Vec<App> {
             _ => Remove::No,
         };
     }
+    for dir in desktops() {
+        add_portable_apps(&mut v, &dir);
+    }
     v
+}
+
+fn desktops() -> impl Iterator<Item = PathBuf> {
+    [&FOLDERID_Desktop, &FOLDERID_PublicDesktop]
+        .into_iter()
+        .filter_map(known_dir)
+        .filter(|p| matches!(p.components().next(), Some(std::path::Component::Prefix(c)) if matches!(c.kind(), std::path::Prefix::Disk(_))))
+}
+
+/// Portable programs need no Start shortcut or Windows Search index. Only inspect the
+/// desktop itself, skipping hidden/system files, links and cloud placeholders.
+fn add_portable_apps(apps: &mut Vec<App>, dir: &Path) {
+    use std::os::windows::fs::MetadataExt;
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() || meta.file_attributes() & (0x2 | 0x4 | 0x400 | 0x1000 | 0x40000 | 0x400000) != 0 {
+            continue;
+        }
+        let Some(id) = path.to_str() else { continue };
+        if apps.iter().any(|a| a.target.eq_ignore_ascii_case(id) || a.id.eq_ignore_ascii_case(id)) {
+            continue;
+        }
+        apps.push(App { id: id.into(), name: entry.file_name().to_string_lossy().into_owned(), target: id.into(), ..Default::default() });
+    }
 }
 fn removable(full: String) -> Remove {
     // Windows says no to these, although they come from the Store.
@@ -544,7 +575,7 @@ pub fn watch(post: Post<()>) {
                 sources.extend(Source::dir(&dir, true));
             }
         }
-        for dir in steam_dirs() {
+        for dir in desktops().chain(steam_dirs()) {
             sources.extend(Source::dir(&dir, false));
         }
         const PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
@@ -558,6 +589,23 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn portable_programs_are_direct_nonrecursive_and_unique() {
+        let dir = std::env::temp_dir().join(format!("smooth-portable-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(dir.join("nested.exe")).unwrap();
+        for file in ["tool.ExE", "tool.zip", "nested.exe/other.exe", "linked.EXE"] {
+            std::fs::write(dir.join(file), []).unwrap();
+        }
+        let mut apps = vec![App { target: dir.join("linked.exe").to_string_lossy().into_owned(), ..Default::default() }];
+        add_portable_apps(&mut apps, &dir);
+        add_portable_apps(&mut apps, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[1].name, "tool.ExE");
+        assert_eq!(apps[1].id, apps[1].target);
+        assert_eq!(apps[1].remove, Remove::No);
+    }
     #[test]
     fn a_shortcut_with_arguments_does_not_own_the_program() {
         let a = |n: &str, t: &str| App { id: n.into(), name: n.into(), target: t.into(), ..Default::default() };
