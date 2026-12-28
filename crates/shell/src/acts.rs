@@ -5,6 +5,7 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -62,7 +63,7 @@ impl App {
             }
             Act::Close => self.close(true),
 
-            Act::App(id) => self.app(&id, at.monitor),
+            Act::App(id) => self.app(&id, at),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => self.launch(id, false),
             Act::Admin(id) => self.launch(id, true),
@@ -460,8 +461,18 @@ impl App {
         self.st.windows_on(id, monitor).iter().map(|w| w.hwnd).collect()
     }
     /// A click on an app: start it, bring it forward, put it away, or go to its next window.
-    fn app(&mut self, id: &str, monitor: isize) {
-        let w = self.windows_of(id, monitor);
+    fn app(&mut self, id: &str, at: At) {
+        let w = self.windows_of(id, at.monitor);
+        // Other callers also use Act::App (e.g. Win+number and notifications).
+        if preview_click(at.slot, self.st.cfg.bar.click_shows_windows, w.len()) {
+            let panel = What::Windows(id.to_owned());
+            if self.is_open(&panel, at.monitor) && !self.soft {
+                self.close(true);
+            } else {
+                self.open(panel, Some(at.monitor), Some(at.from));
+            }
+            return;
+        }
         let front = w.iter().position(|h| *h == self.st.active);
         let away = front.is_some_and(|i| self.st.wins.iter().any(|x| x.hwnd == w[i] && x.minimized));
         let Some(first) = w.first().copied() else {
@@ -677,5 +688,25 @@ impl App {
         self.st.todos.retain(|t| !(t.done && t.day < today));
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
+    }
+}
+
+fn preview_click(slot: Slot, enabled: bool, windows: usize) -> bool {
+    enabled && windows > 1 && slot == Slot::Bar(Island::Apps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_grouped_app_icons_open_the_picker() {
+        let icon = Slot::Bar(Island::Apps);
+        assert!(preview_click(icon, true, 2));
+        assert!(!preview_click(icon, false, 3));
+        assert!(!preview_click(icon, true, 0));
+        assert!(!preview_click(icon, true, 1));
+        assert!(!preview_click(Slot::Pop, true, 2));
+        assert!(!preview_click(Slot::Bar(Island::Pill), true, 2));
     }
 }

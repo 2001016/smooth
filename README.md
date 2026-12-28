@@ -3,6 +3,19 @@
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
 <p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
 
+## 微信增强版 · 办公功能
+
+此分支保留微信胶囊，另外集成下列社区改动。上方 Download 和应用内的上游更新仍指向原版。请保留当前分支编译的程序，以便在安装原版后切回。
+
+| 功能 | 用法 | 原始贡献 |
+| --- | --- | --- |
+| 拼音搜索 | 在开始菜单或 Alt+Tab 中用 `wx`、`weixin` 搜索微信，也可以用首字母或混合拼音筛选中文窗口标题。 | [HappyOwl-Wen · #745](https://github.com/fursonek/smooth/pull/745) |
+| 多窗口点选 | 在「设置 → 任务栏 → 应用」开启「单击显示应用的窗口」。单击有多个窗口的图标即可选择预览，再点收起。单窗口、通知和 Win+数字 保持原来的行为。 | [fernan-gonzalez · #1287](https://github.com/fursonek/smooth/pull/1287) |
+| 拖动胶囊 | 关闭展开的面板，按住胶囊左右拖过其他组件的中心即可调整顺序。截图显示期间优先拖出图片。 | [MrCrafter32 · #1119](https://github.com/fursonek/smooth/pull/1119) |
+| Everything 文件搜索 | 开启「搜索文件」后，优先通过本机 IPC 查询已就绪的 Everything 1.4.1+ 桌面端。仅运行索引服务时会改用 Windows 搜索。有效的空结果不会重复查询。 | [damian5602 · #462](https://github.com/fursonek/smooth/pull/462) |
+
+配置文件中对应的开关为 `[bar]` 下的 `click_shows_windows = true` 及 `[search]` 下的 `files = true`。拼音匹配用于应用和窗口标题，文件名沿用索引程序的搜索规则。多窗口点选默认关闭，可按需启用。
+
 ## 微信胶囊提醒
 
 本分支在 Smooth 0.6.0 上增加了 Windows 微信提醒。上方 Download 链接指向原版。要体验本分支，请在 Windows 上运行 `cargo build --release --locked -p smooth-shell`，退出旧版后打开 `target\release\smooth.exe`。
@@ -47,7 +60,7 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 ## What it does
 
 **The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
-activity, screen time, wallpaper. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
+activity, screen time, wallpaper. Drag islands, including the pill, or individual app icons to reorder them. Icons grow under the pointer, windows show live
 previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
 screen, at the bottom or at the top, and always in the middle, whatever is on it. It can hide by itself, always or only
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
@@ -79,6 +92,11 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 **Start and search** open with the Windows key: apps, Steam games, settings, files, sums, a few words with a meaning
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
 its file is, or uninstalls it.
+
+For files and folders, Smooth uses [Everything](https://www.voidtools.com/) 1.4.1 or later when its desktop app is running
+and its index is ready. Smooth checks the unnamed instance first, then the default Everything 1.5a instance, through
+local IPC. If neither index is available, Smooth uses the Windows index.
+Turn off *Settings → Start and search → Find files* to disable both.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 
