@@ -5,6 +5,7 @@ mod row;
 use crate::{image::Pixels, util, wins, Post};
 pub use row::Card;
 use row::{List, Marks};
+use smooth_core::wechat::PREVIEW_WAIT;
 use std::collections::HashMap;
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::time::{Duration, Instant};
@@ -105,6 +106,7 @@ struct Request {
     source: Source,
     signal: Option<Instant>,
     dark: bool,
+    first: bool,
 }
 
 /// A bounded queue; a slow or unresponsive client cannot block the shell's UI thread.
@@ -118,19 +120,28 @@ impl Reader {
         let (tx, rx) = sync_channel::<Request>(4);
         util::thread("wechat preview", move || {
             let mut known: HashMap<Source, Marks> = HashMap::new();
-            for Request { source, signal, dark } in rx {
+            for Request { source, signal, dark, first } in rx {
                 if known.len() > 8 {
                     known.clear();
                 }
                 // The flash can come slightly before the client's next frame.
                 if let Some(when) = signal {
-                    if when.elapsed() > Duration::from_secs(2) {
+                    if when.elapsed() >= PREVIEW_WAIT {
                         continue;
                     }
-                    std::thread::sleep(Duration::from_millis(160).saturating_sub(when.elapsed()));
+                    std::thread::sleep(Duration::from_millis(110).saturating_sub(when.elapsed()));
                 }
                 let before = known.remove(&source);
-                let Some((new, card)) = source.read(signal.and(before.as_ref()), dark) else { continue };
+                let mut read = source.read(signal.and(before.as_ref()), dark);
+                // A slow repaint gets one more chance within the original deadline.
+                // Compare both frames with the same baseline, never the first attempt.
+                if let Some(when) = signal.filter(|_| first && before.is_some() && read.as_ref().is_none_or(|(_, c)| c.is_none())) {
+                    std::thread::sleep(Duration::from_millis(340).saturating_sub(when.elapsed()));
+                    if when.elapsed() < PREVIEW_WAIT {
+                        read = source.read(before.as_ref(), dark).or(read);
+                    }
+                }
+                let Some((new, card)) = read else { continue };
                 if let (Some(when), Some(card)) = (signal, card) {
                     post(Preview { source, when, card });
                 }
@@ -142,7 +153,7 @@ impl Reader {
 
     /// Seed on the first window list and when leaving the client. Never replay existing unread rows.
     pub fn baseline(&mut self, source: Source) {
-        if self.tx.try_send(Request { source, signal: None, dark: false }).is_ok() {
+        if self.tx.try_send(Request { source, signal: None, dark: false, first: false }).is_ok() {
             self.last.remove(&source);
         }
     }
@@ -153,7 +164,7 @@ impl Reader {
         if !fresh && self.last.contains_key(&source) {
             return false;
         }
-        if self.tx.try_send(Request { source, signal: Some(now), dark }).is_err() {
+        if self.tx.try_send(Request { source, signal: Some(now), dark, first: fresh }).is_err() {
             return false;
         }
         self.last.insert(source, now);

@@ -29,6 +29,8 @@ pub struct Signals {
 
 const GAP: Duration = Duration::from_secs(4);
 const BLINK: Duration = Duration::from_millis(1600);
+/// The UI owns the deadline. A stalled window must never delay the generic alert.
+pub const PREVIEW_WAIT: Duration = Duration::from_millis(500);
 
 impl Signals {
     pub fn native(&mut self, now: Instant) {

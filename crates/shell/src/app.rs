@@ -42,6 +42,8 @@ pub enum Tick {
     Stats,
     /// Something the pill shows has run out.
     Pill,
+    /// The current WeChat alert has waited long enough for its optional preview.
+    WeChat,
     Windows,
     /// Is anything covering a screen?
     Look,
@@ -84,6 +86,19 @@ pub enum Tick {
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
+}
+
+struct WaitingForWeChat {
+    source: os::wechat::Source,
+    when: Instant,
+    id: String,
+    first: bool,
+    previous: Option<Instant>,
+}
+impl WaitingForWeChat {
+    fn in_time(&self, now: Instant) -> bool {
+        now < self.when + wechat::PREVIEW_WAIT
+    }
 }
 
 struct TrayMenu {
@@ -211,8 +226,9 @@ pub struct App {
     said: (String, Instant),
     wechat: wechat::Signals,
     wechat_reader: Option<os::wechat::Reader>,
-    /// Source, request time and the exact toast that may be upgraded, if any.
-    wechat_pending: Option<(os::wechat::Source, Instant, Option<Instant>)>,
+    wechat_pending: Option<WaitingForWeChat>,
+    /// Only follow changes after a confirmed preview. A fallback ends this burst.
+    wechat_follow: Option<u32>,
     /// How many times in a row the screens could not be set up.
     failed: u32,
     pub tray_click: Option<(usize, Instant)>,
@@ -323,6 +339,7 @@ impl App {
             wechat: wechat::Signals::default(),
             wechat_reader: None,
             wechat_pending: None,
+            wechat_follow: None,
             failed: 0,
             tray_click: None,
             starting: vec![],
@@ -584,6 +601,7 @@ impl App {
                 };
                 let _ = self.to.stats.send(ask);
             }
+            Tick::WeChat => self.wechat_preview(None),
             Tick::Pill => {
                 let now = Instant::now();
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
@@ -926,8 +944,12 @@ impl App {
             self.st.attention.remove(&h);
             let pid = wins::pid(util::hwnd(h));
             self.wechat.foreground(pid);
-            if self.wechat_pending.is_some_and(|(source, _, _)| source.pid == pid) {
+            if self.wechat_pending.as_ref().is_some_and(|w| w.source.pid == pid) {
                 self.wechat_pending = None;
+                self.cancel(Tick::WeChat);
+            }
+            if self.wechat_follow == Some(pid) {
+                self.wechat_follow = None;
             }
             if self.st.toast.as_ref().is_some_and(|t| t.to == To::WeChat(pid)) {
                 self.st.toast = None;
@@ -1004,7 +1026,7 @@ impl App {
                 self.dirty |= topic::PRIVACY;
             }
             Msg::Notes(e) => self.notes(e),
-            Msg::WeChat(p) => self.wechat_preview(p),
+            Msg::WeChat(p) => self.wechat_preview(Some(p)),
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
@@ -1982,31 +2004,45 @@ impl App {
         reader.baseline(source);
     }
 
-    /// Never revive a dismissed toast, replace an unrelated notification or show the
-    /// result of a slow read after the user has switched to the client.
-    fn wechat_preview(&mut self, p: os::wechat::Preview) {
-        let Some((source, when, expected)) = self.wechat_pending else { return };
+    /// Whichever arrives first, a valid card or the deadline, consumes the request.
+    /// A late reply cannot refresh the pill or start its timer again.
+    fn wechat_preview(&mut self, reply: Option<os::wechat::Preview>) {
         let now = Instant::now();
+        let key = reply.as_ref().map(|p| (p.source, p.when));
+        let Some(wait) = finish_wait(&mut self.wechat_pending, key, now) else { return };
+        self.cancel(Tick::WeChat);
+        let in_time = wait.in_time(now);
+        let WaitingForWeChat { source, id, first, previous, .. } = wait;
         let pid = source.pid;
-        if source != p.source
-            || when != p.when
-            || when.elapsed() > Duration::from_secs(2)
-            || !self.wechat.preview_due(pid, now)
-            || pid == wins::pid(util::hwnd(wins::foreground()))
-            || !self.st.wins.iter().any(|w| os::wechat::Source::of(w) == Some(source))
-            || !preview_target(pid, expected, self.st.toast.as_ref(), now)
-        {
+        if !self.wechat.preview_due(pid, now) || pid == wins::pid(util::hwnd(wins::foreground())) || !util::process_path(pid).is_some_and(|path| wechat::executable(&path)) {
             return;
         }
-        let Some(id) = self.st.owner.get(&source.hwnd) else { return };
+        if first {
+            // Do not cover a notification that arrived while waiting.
+            if self.st.toast.as_ref().is_some_and(|t| Some(t.until) != previous) {
+                return;
+            }
+        } else if !preview_target(pid, previous, self.st.toast.as_ref(), now) {
+            return;
+        }
         let alerts = &self.st.cfg.alerts;
-        if !alerts.wechat_preview || !wechat::enabled(alerts, id, self.quiet()) {
+        if !alerts.wechat_preview || !wechat::enabled(alerts, &id, self.quiet()) {
             return;
         }
-        let mut toast = Toast::wechat(pid, id.clone(), now + Duration::from_secs(alerts.seconds as u64));
-        toast.show_card(p.card);
+        let card = reply.filter(|_| in_time && self.st.wins.iter().any(|w| os::wechat::Source::of(w) == Some(source))).map(|p| p.card);
+        if first || card.is_some() {
+            self.show_wechat(pid, id, card);
+        }
+    }
+
+    fn show_wechat(&mut self, pid: u32, id: String, card: Option<os::wechat::Card>) {
+        let until = Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64);
+        let mut toast = Toast::wechat(pid, id, until);
+        self.wechat_follow = card.is_some().then_some(pid);
+        if let Some(card) = card {
+            toast.show_card(card);
+        }
         self.st.toast = Some(toast);
-        self.wechat_pending = None;
         self.dirty |= topic::NOTES;
     }
 
@@ -2026,7 +2062,7 @@ impl App {
             Some(uid) => self.wechat.tray(pid, hwnd, uid, now),
             None => self.wechat.flash(pid, now),
         };
-        if !fresh && (!alerts.wechat_preview || !self.wechat.preview_due(pid, now)) {
+        if !fresh && (self.wechat_follow != Some(pid) || self.wechat_pending.is_some() || !alerts.wechat_preview || !self.wechat.preview_due(pid, now)) {
             return;
         }
         let id = self
@@ -2041,17 +2077,21 @@ impl App {
         if !wechat::enabled(alerts, &id, self.quiet()) || self.st.toast.as_ref().is_some_and(|t| t.to == To::Sender && (t.note.aumid == id || wechat::sender(&t.note.app))) {
             return;
         }
+        let enabled = alerts.wechat_preview;
         if fresh {
-            let until = now + Duration::from_secs(alerts.seconds as u64);
-            self.st.toast = Some(Toast::wechat(pid, id, until));
-            self.dirty |= topic::NOTES;
-        }
-        if !alerts.wechat_preview || self.st.toast.as_ref().is_some_and(|t| t.to != To::WeChat(pid)) {
+            self.cancel(Tick::WeChat);
+            self.wechat_pending = None;
+            self.wechat_follow = None;
+        } else if self.st.toast.as_ref().is_some_and(|t| t.to != To::WeChat(pid)) {
             return;
         }
-        let Some(source) = self.st.wins.iter().filter(|w| w.pid == pid).find_map(os::wechat::Source::of) else { return };
-        if self.wechat_reader.as_mut().is_some_and(|r| r.signal(source, self.st.pal.dark, fresh, now)) {
-            self.wechat_pending = Some((source, now, self.st.toast.as_ref().map(|t| t.until)));
+        let source = self.st.wins.iter().filter(|w| w.pid == pid).find_map(os::wechat::Source::of);
+        if let Some(source) = source.filter(|&s| enabled && self.wechat_reader.as_mut().is_some_and(|r| r.signal(s, self.st.pal.dark, fresh, now))) {
+            self.wechat_pending = Some(WaitingForWeChat { source, when: now, id, first: fresh, previous: self.st.toast.as_ref().map(|t| t.until) });
+            self.at(Tick::WeChat, now + wechat::PREVIEW_WAIT);
+        } else if fresh {
+            // No accessible list (including tray-only mode): nothing to wait for.
+            self.show_wechat(pid, id, None);
         }
     }
 
@@ -2274,6 +2314,8 @@ impl App {
         }
         if was.alerts != now.alerts {
             self.wechat_pending = None;
+            self.wechat_follow = None;
+            self.cancel(Tick::WeChat);
             self.wechat_reader = None;
             for source in self.st.wins.iter().filter_map(os::wechat::Source::of).collect::<Vec<_>>() {
                 self.wechat_baseline(source);
@@ -2397,6 +2439,15 @@ pub fn start(run: Run) -> Result<()> {
     Ok(())
 }
 
+fn finish_wait(waiting: &mut Option<WaitingForWeChat>, reply: Option<(os::wechat::Source, Instant)>, now: Instant) -> Option<WaitingForWeChat> {
+    let w = waiting.as_ref()?;
+    match reply {
+        Some(key) if key != (w.source, w.when) => None,
+        None if w.in_time(now) => None,
+        _ => waiting.take(),
+    }
+}
+
 fn preview_target(pid: u32, expected: Option<Instant>, current: Option<&Toast>, now: Instant) -> bool {
     match (expected, current) {
         (Some(deadline), Some(t)) => deadline > now && t.until == deadline && t.to == To::WeChat(pid),
@@ -2412,6 +2463,49 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn waiting(when: Instant) -> WaitingForWeChat {
+        WaitingForWeChat { source: os::wechat::Source { hwnd: 1, pid: 11 }, when, id: "Weixin".into(), first: true, previous: None }
+    }
+
+    #[test]
+    fn show_only_the_card_when_it_beats_the_deadline() {
+        let t = Instant::now();
+        for ms in [110, 340, 499] {
+            let mut pending = Some(waiting(t));
+            let reply = Some((waiting(t).source, t));
+            let now = t + Duration::from_millis(ms);
+            assert!(finish_wait(&mut pending, None, t).is_none());
+            assert!(finish_wait(&mut pending, reply, now).unwrap().in_time(now));
+            assert!(finish_wait(&mut pending, reply, now).is_none());
+            assert!(finish_wait(&mut pending, None, t + wechat::PREVIEW_WAIT).is_none());
+        }
+    }
+
+    #[test]
+    fn a_timeout_or_late_reply_produces_a_single_fallback() {
+        let t = Instant::now();
+        let due = t + Duration::from_millis(500);
+        let reply = Some((waiting(t).source, t));
+        for first in [None, reply] {
+            let mut pending = Some(waiting(t));
+            assert!(finish_wait(&mut pending, None, due - Duration::from_millis(1)).is_none());
+            assert!(!finish_wait(&mut pending, first, due).unwrap().in_time(due));
+            assert!(finish_wait(&mut pending, reply, due + Duration::from_secs(1)).is_none());
+            assert!(finish_wait(&mut pending, None, due).is_none());
+        }
+    }
+
+    #[test]
+    fn stale_result_cannot_consume_a_new_request() {
+        let t = Instant::now();
+        let mut pending = Some(waiting(t));
+        let source = waiting(t).source;
+        let wrong = os::wechat::Source { pid: 12, ..source };
+        assert!(finish_wait(&mut pending, Some((wrong, t)), t).is_none());
+        assert!(finish_wait(&mut pending, Some((source, t - Duration::from_millis(10))), t).is_none());
+        assert!(finish_wait(&mut pending, Some((source, t)), t).is_some());
+    }
 
     #[test]
     fn delayed_preview_cannot_replace_a_dismissed_expired_or_unrelated_toast() {
