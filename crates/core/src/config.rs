@@ -265,6 +265,9 @@ pub struct Alerts {
     pub wechat: bool,
     /// Read a newly badged row of the WeChat list. Explicit opt-in, even on upgrades.
     pub wechat_preview: bool,
+    /// Ask Weixin for its own unread popup while the main window is closed to
+    /// the tray or minimized. It can appear briefly, so opt in separately.
+    pub wechat_tray_preview: bool,
     pub codes: bool,
     pub seconds: u32,
     pub agents: Agents,
@@ -380,7 +383,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, wechat: true, wechat_preview: false, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, wechat: true, wechat_preview: false, wechat_tray_preview: false, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
     }
 }
 impl Default for Games {

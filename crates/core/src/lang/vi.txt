@@ -560,3 +560,5 @@ Alert when the window or tray icon flashes = Báo khi cửa sổ hoặc biểu t
 New message · Click to open = Tin nhắn mới · Nhấp để mở
 WeChat message previews = Xem trước tin WeChat
 Read the avatar, name and snippet locally from the chat list = Lấy ảnh, tên và nội dung tóm tắt từ danh sách trò chuyện trên máy
+WeChat tray previews = WeChat ở khay hệ thống
+Photo, name and unread count. A popup may appear briefly. = Ảnh, tên và số tin chưa đọc. Có thể hiện thông báo ngắn.

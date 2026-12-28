@@ -557,3 +557,5 @@ Alert when the window or tray icon flashes = Signaler un clignotement de la fen�
 New message · Click to open = Nouveau message · Cliquer pour ouvrir
 WeChat message previews = Aperçu WeChat
 Read the avatar, name and snippet locally from the chat list = Photo, nom et extrait de la liste locale des discussions
+WeChat tray previews = WeChat en zone de notification
+Photo, name and unread count. A popup may appear briefly. = Photo, nom et nombre de messages. Un aperçu peut apparaître.

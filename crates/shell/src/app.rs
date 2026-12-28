@@ -90,6 +90,8 @@ pub enum Tick {
 
 struct WaitingForWeChat {
     source: os::wechat::Source,
+    // Only tray requests have a ticket. Dropping it cancels work on the reader.
+    tray: Option<std::sync::Arc<()>>,
     when: Instant,
     id: String,
     first: bool,
@@ -2012,7 +2014,7 @@ impl App {
         let Some(wait) = finish_wait(&mut self.wechat_pending, key, now) else { return };
         self.cancel(Tick::WeChat);
         let in_time = wait.in_time(now);
-        let WaitingForWeChat { source, id, first, previous, .. } = wait;
+        let WaitingForWeChat { source, id, first, previous, tray, .. } = wait;
         let pid = source.pid;
         if !self.wechat.preview_due(pid, now) || pid == wins::pid(util::hwnd(wins::foreground())) || !util::process_path(pid).is_some_and(|path| wechat::executable(&path)) {
             return;
@@ -2026,10 +2028,22 @@ impl App {
             return;
         }
         let alerts = &self.st.cfg.alerts;
-        if !alerts.wechat_preview || !wechat::enabled(alerts, &id, self.quiet()) {
+        let from_tray = tray.is_some();
+        if !(if from_tray { alerts.wechat_tray_preview } else { alerts.wechat_preview }) || !wechat::enabled(alerts, &id, self.quiet()) {
             return;
         }
-        let card = reply.filter(|_| in_time && self.st.wins.iter().any(|w| os::wechat::Source::of(w) == Some(source))).map(|p| p.card);
+        let card = reply
+            .filter(|p| {
+                in_time
+                    && p.card.tray == from_tray
+                    && if from_tray {
+                        self.st.tray.iter().any(|i| i.hwnd == source.hwnd && os::wechat::Source::tray_icon(i, pid) == Some(source))
+                            && !self.st.wins.iter().any(|w| w.pid == pid && os::wechat::Source::of(w).is_some())
+                    } else {
+                        self.st.wins.iter().any(|w| os::wechat::Source::of(w) == Some(source))
+                    }
+            })
+            .map(|p| p.card);
         if first || card.is_some() {
             self.show_wechat(pid, id, card);
         }
@@ -2038,7 +2052,8 @@ impl App {
     fn show_wechat(&mut self, pid: u32, id: String, card: Option<os::wechat::Card>) {
         let until = Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         let mut toast = Toast::wechat(pid, id, until);
-        self.wechat_follow = card.is_some().then_some(pid);
+        // Never keep requesting popups during a continuous tray blink.
+        self.wechat_follow = card.as_ref().is_some_and(|c| !c.tray).then_some(pid);
         if let Some(card) = card {
             toast.show_card(card);
         }
@@ -2047,7 +2062,7 @@ impl App {
     }
 
     /// Existing shell events still work independently of optional local previews.
-    fn wechat_signal(&mut self, hwnd: isize, tray_uid: Option<u32>) {
+    fn wechat_signal(&mut self, hwnd: isize, icon: Option<&tray::Icon>) {
         let alerts = &self.st.cfg.alerts;
         if !alerts.wechat || !alerts.in_pill {
             return;
@@ -2058,8 +2073,8 @@ impl App {
         }
         let Some(exe) = util::process_path(pid).filter(|path| wechat::executable(path)) else { return };
         let now = Instant::now();
-        let fresh = match tray_uid {
-            Some(uid) => self.wechat.tray(pid, hwnd, uid, now),
+        let fresh = match icon {
+            Some(i) => self.wechat.tray(pid, hwnd, i.uid, now),
             None => self.wechat.flash(pid, now),
         };
         if !fresh && (self.wechat_follow != Some(pid) || self.wechat_pending.is_some() || !alerts.wechat_preview || !self.wechat.preview_due(pid, now)) {
@@ -2078,6 +2093,7 @@ impl App {
             return;
         }
         let enabled = alerts.wechat_preview;
+        let tray_enabled = alerts.wechat_tray_preview;
         if fresh {
             self.cancel(Tick::WeChat);
             self.wechat_pending = None;
@@ -2086,11 +2102,25 @@ impl App {
             return;
         }
         let source = self.st.wins.iter().filter(|w| w.pid == pid).find_map(os::wechat::Source::of);
-        if let Some(source) = source.filter(|&s| enabled && self.wechat_reader.as_mut().is_some_and(|r| r.signal(s, self.st.pal.dark, fresh, now))) {
-            self.wechat_pending = Some(WaitingForWeChat { source, when: now, id, first: fresh, previous: self.st.toast.as_ref().map(|t| t.until) });
+        let request = if let Some(s) = source {
+            (enabled && self.wechat_reader.as_mut().is_some_and(|r| r.signal(s, self.st.pal.dark, fresh, now))).then_some((s, None))
+        } else if fresh && tray_enabled {
+            // Use the icon from this event. A window flash may arrive before a
+            // tray update, in which case the registered icon is already enough.
+            let icons = icon.into_iter().chain(self.st.tray.iter());
+            let candidate = icons.filter_map(|i| os::wechat::Source::tray_icon(i, pid).map(|s| (s, i))).next();
+            candidate.and_then(|(s, i)| {
+                let reader = self.wechat_reader.get_or_insert_with(|| os::wechat::Reader::start(self.link.post(Msg::WeChat)));
+                reader.unread(s, i, self.st.pal.dark, now).map(|ticket| (s, Some(ticket)))
+            })
+        } else {
+            None
+        };
+        if let Some((source, tray)) = request {
+            self.wechat_pending = Some(WaitingForWeChat { source, tray, when: now, id, first: fresh, previous: self.st.toast.as_ref().map(|t| t.until) });
             self.at(Tick::WeChat, now + wechat::PREVIEW_WAIT);
         } else if fresh {
-            // No accessible list (including tray-only mode): nothing to wait for.
+            // No eligible source. Don't delay an ordinary notification.
             self.show_wechat(pid, id, None);
         }
     }
@@ -2105,7 +2135,7 @@ impl App {
                             continue;
                         }
                         if icon.changed_picture(&self.st.tray) {
-                            self.wechat_signal(icon.hwnd, Some(icon.uid));
+                            self.wechat_signal(icon.hwnd, Some(icon));
                         }
                     }
                 }
@@ -2321,7 +2351,10 @@ impl App {
                 self.wechat_baseline(source);
             }
         }
-        if self.st.toast.as_ref().is_some_and(|t| matches!(t.to, To::WeChat(_)) && (!wechat::enabled(&now.alerts, &t.note.aumid, self.quiet()) || t.preview.is_some() && !now.alerts.wechat_preview)) {
+        if self.st.toast.as_ref().is_some_and(|t| {
+            matches!(t.to, To::WeChat(_))
+                && (!wechat::enabled(&now.alerts, &t.note.aumid, self.quiet()) || t.preview.as_ref().is_some_and(|p| if p.tray { !now.alerts.wechat_tray_preview } else { !now.alerts.wechat_preview }))
+        }) {
             self.st.toast = None;
             self.dirty |= topic::NOTES;
         }
@@ -2465,7 +2498,19 @@ mod tests {
     use super::*;
 
     fn waiting(when: Instant) -> WaitingForWeChat {
-        WaitingForWeChat { source: os::wechat::Source { hwnd: 1, pid: 11 }, when, id: "Weixin".into(), first: true, previous: None }
+        WaitingForWeChat { source: os::wechat::Source { hwnd: 1, pid: 11 }, tray: None, when, id: "Weixin".into(), first: true, previous: None }
+    }
+
+    #[test]
+    fn cancelled_or_expired_wait_releases_queued_tray_work() {
+        let t = Instant::now();
+        let ticket = std::sync::Arc::new(());
+        let worker = std::sync::Arc::downgrade(&ticket);
+        let mut pending = Some(WaitingForWeChat { tray: Some(ticket), ..waiting(t) });
+        assert!(finish_wait(&mut pending, None, t).is_none());
+        assert!(worker.upgrade().is_some());
+        drop(finish_wait(&mut pending, None, t + wechat::PREVIEW_WAIT));
+        assert!(worker.upgrade().is_none());
     }
 
     #[test]

@@ -556,3 +556,5 @@ Alert when the window or tray icon flashes = Сообщать о мигании 
 New message · Click to open = Новое сообщение · Нажмите, чтобы открыть
 WeChat message previews = Предпросмотр WeChat
 Read the avatar, name and snippet locally from the chat list = Фото, имя и текст из списка чатов на этом устройстве
+WeChat tray previews = WeChat в трее
+Photo, name and unread count. A popup may appear briefly. = Фото, имя и число сообщений. Окно может мигнуть.

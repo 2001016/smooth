@@ -556,3 +556,5 @@ Alert when the window or tray icon flashes = Powiadom, gdy miga okno lub ikona w
 New message · Click to open = Nowa wiadomość · Kliknij, aby otworzyć
 WeChat message previews = Podgląd wiadomości WeChat
 Read the avatar, name and snippet locally from the chat list = Zdjęcie, nazwa i fragment z lokalnej listy rozmów
+WeChat tray previews = WeChat w zasobniku
+Photo, name and unread count. A popup may appear briefly. = Zdjęcie, nazwa i liczba wiadomości. Podgląd może mignąć.

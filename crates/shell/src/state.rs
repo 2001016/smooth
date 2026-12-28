@@ -267,12 +267,19 @@ impl Timer {
     }
 }
 
+#[derive(Clone)]
+pub struct WeChatPreview {
+    pub face: Rc<Bitmap>,
+    pub lines: Rc<Bitmap>,
+    pub tray: bool,
+}
+
 /// Something the pill says for a few seconds.
 #[derive(Clone)]
 pub struct Toast {
     pub note: os::notify::Note,
     /// Retained only for the lifetime of this pill, never put in notification history.
-    pub preview: Option<(Rc<Bitmap>, Rc<Bitmap>)>,
+    pub preview: Option<WeChatPreview>,
     pub until: Instant,
     /// Where a click leads.
     pub to: To,
@@ -286,7 +293,7 @@ impl Toast {
     }
     pub fn show_card(&mut self, card: os::wechat::Card) {
         let bitmap = |p: Pixels| Bitmap::new(p.w, p.h, p.bgra);
-        self.preview = Some((bitmap(card.face), bitmap(card.lines)));
+        self.preview = Some(WeChatPreview { face: bitmap(card.face), lines: bitmap(card.lines), tray: card.tray });
     }
 }
 #[derive(Clone, Debug, PartialEq)]

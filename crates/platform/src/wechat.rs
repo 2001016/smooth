@@ -1,13 +1,15 @@
-//! Optional, local Weixin 4 conversation-list previews. Never activate a window, scroll,
+//! Optional, local Weixin 4 conversation-list and tray previews. Never activate a window, scroll,
 //! open a chat, read the clipboard, or take pixels from the desktop or another process.
 mod row;
+mod unread;
 
-use crate::{image::Pixels, util, wins, Post};
+use crate::{image::Pixels, tray, util, wins, Post};
 pub use row::Card;
 use row::{List, Marks};
 use smooth_core::wechat::PREVIEW_WAIT;
 use std::collections::HashMap;
 use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -102,11 +104,9 @@ pub struct Preview {
     pub card: Card,
 }
 
-struct Request {
-    source: Source,
-    signal: Option<Instant>,
-    dark: bool,
-    first: bool,
+enum Request {
+    List { source: Source, signal: Option<Instant>, dark: bool, first: bool },
+    Tray { source: Source, icon: tray::Icon, when: Instant, dark: bool, live: Weak<()> },
 }
 
 /// A bounded queue; a slow or unresponsive client cannot block the shell's UI thread.
@@ -120,7 +120,16 @@ impl Reader {
         let (tx, rx) = sync_channel::<Request>(4);
         util::thread("wechat preview", move || {
             let mut known: HashMap<Source, Marks> = HashMap::new();
-            for Request { source, signal, dark, first } in rx {
+            for request in rx {
+                let (source, signal, dark, first) = match request {
+                    Request::List { source, signal, dark, first } => (source, signal, dark, first),
+                    Request::Tray { source, icon, when, dark, live } => {
+                        if let Some(card) = unread::request(source, &icon, when, live, dark) {
+                            post(Preview { source, when, card });
+                        }
+                        continue;
+                    }
+                };
                 if known.len() > 8 {
                     known.clear();
                 }
@@ -153,7 +162,7 @@ impl Reader {
 
     /// Seed on the first window list and when leaving the client. Never replay existing unread rows.
     pub fn baseline(&mut self, source: Source) {
-        if self.tx.try_send(Request { source, signal: None, dark: false, first: false }).is_ok() {
+        if self.tx.try_send(Request::List { source, signal: None, dark: false, first: false }).is_ok() {
             self.last.remove(&source);
         }
     }
@@ -164,10 +173,17 @@ impl Reader {
         if !fresh && self.last.contains_key(&source) {
             return false;
         }
-        if self.tx.try_send(Request { source, signal: Some(now), dark, first: fresh }).is_err() {
+        if self.tx.try_send(Request::List { source, signal: Some(now), dark, first: fresh }).is_err() {
             return false;
         }
         self.last.insert(source, now);
         true
+    }
+
+    /// The UI owns the ticket. Cancelling a wait also invalidates queued tray work.
+    pub fn unread(&self, source: Source, icon: &tray::Icon, dark: bool, when: Instant) -> Option<Arc<()>> {
+        let ticket = Arc::new(());
+        self.tx.try_send(Request::Tray { source, icon: icon.clone(), when, dark, live: Arc::downgrade(&ticket) }).ok()?;
+        Some(ticket)
     }
 }

@@ -139,6 +139,50 @@ struct Clicked {
 }
 static CLICKED: Mutex<Option<Clicked>> = Mutex::new(None);
 
+// Weixin asks the tray host for the hovered icon's bounds before displaying
+// its own unread list. A request is short-lived and never replaces a click.
+static HOVER: Mutex<Option<(Clicked, std::time::Instant)>> = Mutex::new(None);
+
+pub(crate) struct Hover<'a> {
+    icon: &'a Icon,
+    pid: u32,
+    point: WPARAM,
+}
+
+impl Hover<'_> {
+    fn send(&self, event: u32) -> bool {
+        let icon = self.icon;
+        let msg = LPARAM(((icon.uid << 16) | event) as isize);
+        owner_pid(icon) == self.pid && unsafe { PostMessageW(Some(hwnd(icon.hwnd)), icon.callback, self.point, msg) }.is_ok()
+    }
+}
+
+impl Drop for Hover<'_> {
+    fn drop(&mut self) {
+        HOVER.lock().unwrap().take();
+        self.send(NIN_POPUPCLOSE);
+    }
+}
+
+/// A v4 tray hover only. No click, pointer movement, foreground grant or window operation.
+pub(crate) fn unread_popup(icon: &Icon, pid: u32, until: std::time::Instant) -> Option<Hover<'_>> {
+    if icon.callback < WM_USER || icon.version != NOTIFYICON_VERSION_4 || icon.uid != 0 || icon.hidden || !icon.pin_key.eq_ignore_ascii_case("app:weixin:0") {
+        return None;
+    }
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at) }.ok()?;
+    let place = RECT { left: at.x - 14, right: at.x + 14, top: at.y - 13, bottom: at.y + 13 };
+    {
+        let mut hover = HOVER.lock().unwrap();
+        if hover.is_some() || std::time::Instant::now() >= until {
+            return None;
+        }
+        *hover = Some((Clicked { hwnd: icon.hwnd, uid: icon.uid, guid: icon.guid, place }, until));
+    }
+    let guard = Hover { icon, pid, point: WPARAM(((at.y as u16 as usize) << 16) | at.x as u16 as usize) };
+    (guard.send(WM_MOUSEMOVE) && guard.send(NIN_POPUPOPEN)).then_some(guard)
+}
+
 /// A program asks where its icon is (`Shell_NotifyIconGetRect`), often to put a menu there. It asks
 /// twice, for the corner and for the size. Explorer would name a place on its hidden taskbar.
 /// Only the icon clicked last is known. Questions about others still go to Explorer.
@@ -173,8 +217,9 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
             true
         }),
         SETVERSION => at.map(|i| {
+            let changed = list[i].version != r.version;
             list[i].version = r.version;
-            false
+            changed
         }),
         ADD | MODIFY => {
             if r.what == MODIFY && at.is_none() {
@@ -427,6 +472,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let c = &*(l.0 as *const COPYDATASTRUCT);
                 if c.dwData == 3 && !c.lpData.is_null() {
                     let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
+                    if let Some(at) = HOVER.lock().unwrap().as_ref().filter(|(_, until)| std::time::Instant::now() < *until).and_then(|(i, _)| whereabouts(bytes, i)) {
+                        return LRESULT(at);
+                    }
                     if let Some(at) = CLICKED.lock().unwrap().as_ref().and_then(|i| whereabouts(bytes, i)) {
                         return LRESULT(at);
                     }
@@ -562,6 +610,11 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
         if i.callback == 0 || !IsWindow(Some(hwnd(i.hwnd))).as_bool() {
             return;
         }
+        if let Some((hover, until)) = HOVER.lock().unwrap().as_mut() {
+            if i.matches(hover.guid, hover.hwnd, hover.uid) {
+                *until = std::time::Instant::now();
+            }
+        }
         *CLICKED.lock().unwrap() = Some(Clicked { hwnd: i.hwnd, uid: i.uid, guid: i.guid, place });
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd(i.hwnd), Some(&mut pid));
@@ -611,6 +664,17 @@ pub fn double_click_time() -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn registering_version_four_refreshes_the_callback_without_triggering_a_blink() {
+        let mut list = vec![Icon { hwnd: -256, uid: 0, ..Default::default() }];
+        let before = list.clone();
+        let mut req = parse(&wire(SETVERSION, 0, 0, "")).unwrap();
+        req.version = NOTIFYICON_VERSION_4;
+        assert_eq!(apply(&mut list, &req, |_| None, |_| {}), Some(true));
+        assert!(!list[0].changed_picture(&before));
+        assert_eq!(apply(&mut list, &req, |_| None, |_| {}), Some(false));
+    }
+
     #[test]
     fn tray_attention_ignores_registration_reordering_and_tooltips() {
         let mut icon = Icon { hwnd: 31, uid: 4, image: Some(Pixels { w: 1, h: 1, bgra: vec![0; 4] }.into()), ..Default::default() };

@@ -557,3 +557,5 @@ Alert when the window or tray icon flashes = Upozornit při blikání okna nebo 
 New message · Click to open = Nová zpráva · Kliknutím otevřít
 WeChat message previews = Náhled zpráv WeChat
 Read the avatar, name and snippet locally from the chat list = Fotka, jméno a úryvek z místního seznamu chatů
+WeChat tray previews = Náhled z lišty WeChat
+Photo, name and unread count. A popup may appear briefly. = Může se krátce ukázat jméno, fotka a počet zpráv

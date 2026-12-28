@@ -12,6 +12,8 @@ const FACE: i32 = 36;
 pub struct Card {
     pub face: Pixels,
     pub lines: Pixels,
+    /// The tray thumbnail includes the client's own numeric badge outside the avatar.
+    pub tray: bool,
 }
 
 pub(super) struct List<'a> {
@@ -38,7 +40,7 @@ impl Marks {
     }
 }
 
-fn distance(a: &[u8], b: &[u8]) -> u8 {
+pub(super) fn distance(a: &[u8], b: &[u8]) -> u8 {
     (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0)
 }
 
@@ -173,7 +175,7 @@ impl<'a> List<'a> {
                 }
             }
         }
-        Some(Card { face, lines })
+        Some(Card { face, lines, tray: false })
     }
 }
 

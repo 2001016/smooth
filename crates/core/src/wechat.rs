@@ -85,6 +85,9 @@ mod tests {
     fn old_settings_and_notification_controls() {
         let mut a = Config::parse("[alerts]\nseconds = 10").alerts;
         assert!(!a.wechat_preview);
+        assert!(!a.wechat_tray_preview);
+        assert!(!Config::parse("[alerts]\nwechat_preview = true").alerts.wechat_tray_preview);
+        assert!(Config::parse("[alerts]\nwechat_tray_preview = true").alerts.wechat_tray_preview);
         assert!(Config::parse("[alerts]\nwechat_preview = true").alerts.wechat_preview);
         assert!(enabled(&a, "client", false));
         assert!(!enabled(&a, "client", true));

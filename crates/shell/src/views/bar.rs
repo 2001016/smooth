@@ -653,15 +653,19 @@ fn pill(f: &mut Flow, st: &State) {
         Pill::Toast => {
             let Some(Toast { note: n, preview, .. }) = &st.toast else { return };
             f.gap(16.0);
-            if let Some((face, lines)) = preview {
-                f.add(38.0, |ui, r| {
-                    let pic = r.center(38.0, 38.0);
-                    ui.p.image(face, pic, 19.0, 1.0);
+            if let Some(preview) = preview {
+                let lines = &preview.lines;
+                // The native unread count extends above the top-right corner.
+                // Preserve it at its original size instead of clipping to a circle.
+                let (size, radius) = if preview.tray { (46.0, 0.0) } else { (38.0, 19.0) };
+                f.add(size, |ui, r| {
+                    let pic = r.center(size, size);
+                    ui.p.image(&preview.face, pic, radius, 1.0);
                     ui.sender(n, rect(pic.right() - 12.0, pic.bottom() - 12.0, 16.0, 16.0));
                 });
-                f.gap(12.0);
+                f.gap(if preview.tray { 4.0 } else { 12.0 });
                 let width = (41.0 * lines.w as f32 / lines.h as f32).round();
-                f.add(width.max(126.0), |ui, r| ui.p.image(lines, rect(r.x, 11.0, width, 41.0), 0.0, 1.0));
+                f.add(width.max(if preview.tray { 68.0 } else { 126.0 }), |ui, r| ui.p.image(lines, rect(r.x, 11.0, width, 41.0), 0.0, 1.0));
             } else {
                 f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
                     _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),

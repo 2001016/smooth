@@ -559,3 +559,5 @@ Alert when the window or tray icon flashes = 微信視窗或系統匣圖示閃�
 New message · Click to open = 有新訊息，點選查看
 WeChat message previews = 微信訊息預覽
 Read the avatar, name and snippet locally from the chat list = 從本機微信聊天清單顯示頭像、暱稱和訊息摘要
+WeChat tray previews = 微信系統匣預覽
+Photo, name and unread count. A popup may appear briefly. = 收起時顯示頭像、暱稱與未讀數，微信浮窗可能短暫出現
