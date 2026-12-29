@@ -28,12 +28,24 @@ pub(super) fn toggle_pin(key: String) -> Act {
     Act::Set(Rc::new(move |cfg| cfg.bar.toggle_tray_pin(&key)))
 }
 
-pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect, size: f32) {
+pub(super) fn tray_icon(ui: &mut Ui, i: usize, q: Rect, pinned_size: Option<f32>) {
     let tip = tray_label(ui.st, i);
     let s = ui.spot(q, &tip, 11.0, Act::Tray(i));
     s.alt = Act::TrayMenu(i);
     s.tip = Some(tip);
-    ui.picture(&IconRef::File(format!("tray:{i}")), q.center(size, size));
+    let key = format!("tray:{i}");
+    let size = pinned_size.unwrap_or(16.0);
+    let area = q.center(size, size);
+    if pinned_size.is_some() {
+        let icon = &ui.st.tray[i];
+        let enlarge = icon.image.as_ref().is_some_and(|p| (size * ui.p.scale).round() > p.w as f32);
+        let art = if enlarge { ui.st.tray_art.get(icon) } else { None };
+        if let Some(bitmap) = art.or_else(|| ui.st.icon(&key)) {
+            ui.p.icon_fit(&bitmap, area);
+            return;
+        }
+    }
+    ui.picture(&IconRef::File(key), area);
 }
 fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
     st.screens.iter().find(|s| s.monitor == ctx.monitor)
@@ -221,7 +233,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
         for row in icons.chunks(TRAY_COLS) {
             for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
-                tray_icon(ui, *i, r.center(38.0, 38.0), 16.0);
+                tray_icon(ui, *i, r.center(38.0, 38.0), None);
             }
         }
         a.cut_top(8.0);

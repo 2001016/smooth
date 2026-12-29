@@ -1054,6 +1054,11 @@ impl App {
             Msg::Notes(e) => self.notes(e),
             Msg::WeChat(p) => self.wechat_preview(Some(p)),
             Msg::Tray(e) => self.tray(e),
+            Msg::TrayArt(request, pixels) => {
+                if self.st.tray_art.ready(&request, pixels) {
+                    self.dirty |= topic::TRAY;
+                }
+            }
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
@@ -1323,6 +1328,7 @@ impl App {
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
+        self.refresh_tray_art();
         self.restyle();
         // Both take a while to answer, and the panel that shows them should open complete.
         let _ = self.to.light.send(power::Cmd::Refresh);
@@ -1421,6 +1427,8 @@ impl App {
             tray::stop();
             taskbar::give_back(Duration::ZERO);
             self.st.tray.clear();
+            self.st.tray_art = Default::default();
+            self.st.icons.borrow_mut().retain(|k, _| !k.starts_with("tray:"));
         }
         self.reserve();
     }
@@ -2182,6 +2190,12 @@ impl App {
         }
     }
 
+    fn refresh_tray_art(&mut self) {
+        let bar = &self.st.cfg.bar;
+        let pins = if bar.order.contains(&Island::Tray) { bar.tray_pins.as_slice() } else { &[] };
+        let size = self.screens.iter().map(|s| (bar.tray_icon_size * s.scale).round() as u32).max().unwrap_or(0);
+        self.st.tray_art.sync(&self.st.tray, pins, size, |request| self.to.loader.tray(request));
+    }
     fn tray(&mut self, e: tray::Event) {
         match e {
             tray::Event::Icons(v) => {
@@ -2197,13 +2211,22 @@ impl App {
                     }
                 }
                 let mut icons = self.st.icons.borrow_mut();
-                icons.retain(|k, _| !k.starts_with("tray:"));
+                for i in v.len()..self.st.tray.len() {
+                    icons.remove(&format!("tray:{i}"));
+                }
                 for (i, t) in v.iter().enumerate() {
+                    // A single blinking icon should not re-upload every other bitmap.
+                    if let Some((before, now)) = self.st.tray.get(i).and_then(|t| t.image.as_ref()).zip(t.image.as_ref()) {
+                        if std::sync::Arc::ptr_eq(before, now) {
+                            continue;
+                        }
+                    }
                     let b = t.image.as_ref().map(|p| Bitmap::new(p.w, p.h, p.bgra.clone()));
                     icons.insert(format!("tray:{i}"), b);
                 }
                 drop(icons);
                 self.st.tray = v;
+                self.refresh_tray_art();
                 self.dirty |= topic::TRAY;
             }
             tray::Event::WeChat(hwnd) => self.wechat_signal(hwnd, None),
@@ -2381,6 +2404,9 @@ impl App {
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
+        if was.bar.tray_pins != now.bar.tray_pins || was.bar.tray_icon_size != now.bar.tray_icon_size || was.bar.order != now.bar.order {
+            self.refresh_tray_art();
+        }
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);

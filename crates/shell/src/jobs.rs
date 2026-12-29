@@ -34,6 +34,7 @@ pub enum Msg {
     Notes(os::notify::Event),
     WeChat(os::wechat::Preview),
     Tray(os::tray::Event),
+    TrayArt(Arc<crate::tray_art::Request>, Pixels),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
     Copied(Copied),
@@ -104,24 +105,41 @@ impl Link {
     }
 }
 
+enum Load {
+    Icon(String, Option<isize>),
+    Tray(Arc<crate::tray_art::Request>),
+}
+
 /// Loads pictures. Windows takes some 35 ms for one icon of a store app, hence several threads.
-pub struct Loader(Sender<(String, Option<isize>)>);
+pub struct Loader(Sender<Load>);
 impl Loader {
     pub fn new(link: &Link) -> Loader {
-        let (tx, rx) = channel::<(String, Option<isize>)>();
+        let (tx, rx) = channel::<Load>();
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..4 {
             let (rx, link) = (rx.clone(), link.clone());
             thread("pictures", move || loop {
-                let Ok((key, window)) = rx.lock().unwrap().recv() else { return };
-                let p = crate::icons::load(&key, window);
-                link.send(Msg::Icon(key, p));
+                let Ok(job) = rx.lock().unwrap().recv() else { return };
+                match job {
+                    Load::Icon(key, window) => {
+                        let p = crate::icons::load(&key, window);
+                        link.send(Msg::Icon(key, p));
+                    }
+                    Load::Tray(request) => {
+                        if let Some(p) = os::tray::art::load(request.hwnd, &request.image) {
+                            link.send(Msg::TrayArt(request, p));
+                        }
+                    }
+                }
             });
         }
         Loader(tx)
     }
     pub fn load(&self, key: String, window: Option<isize>) {
-        let _ = self.0.send((key, window));
+        let _ = self.0.send(Load::Icon(key, window));
+    }
+    pub fn tray(&self, request: Arc<crate::tray_art::Request>) {
+        let _ = self.0.send(Load::Tray(request));
     }
 }
 

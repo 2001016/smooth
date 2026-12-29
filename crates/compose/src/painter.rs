@@ -212,6 +212,29 @@ fn v2(x: f32, y: f32) -> Vector2 {
     Vector2 { X: x, Y: y }
 }
 
+/// Round the extent first so adjacent icons keep the same physical size.
+fn snap_image(a: Rect, scale: f32, dx: f32, dy: f32) -> Rect {
+    let (w, h) = ((a.w * scale).round().max(1.0), (a.h * scale).round().max(1.0));
+    let x = (a.cx() * scale + dx - w / 2.0).round() - dx;
+    let y = (a.cy() * scale + dy - h / 2.0).round() - dy;
+    rect(x / scale, y / scale, w / scale, h / scale)
+}
+
+#[test]
+fn pinned_icons_align_even_in_a_fractionally_translated_surface() {
+    for scale in [1.0, 1.14, 1.25, 1.5, 1.71, 2.0] {
+        for i in 0..6 {
+            let r = rect(2.3 + i as f32 * 32.0, 3.1, 27.0, 27.0);
+            let q = snap_image(r, scale, 0.25, -0.7);
+            for edge in [q.x * scale + 0.25, q.right() * scale + 0.25, q.y * scale - 0.7, q.bottom() * scale - 0.7] {
+                assert!((edge - edge.round()).abs() < 0.0001);
+            }
+            assert_eq!((q.w * scale).round(), (27.0 * scale).round());
+            assert!((q.cx() - r.cx()).abs() * scale <= 0.5001);
+        }
+    }
+}
+
 impl<'a> Painter<'a> {
     pub(crate) fn new(dc: &'a ID2D1DeviceContext, gfx: &'a Gfx, base: Matrix3x2, scale: f32, size: (f32, f32)) -> Self {
         unsafe {
@@ -433,13 +456,27 @@ impl<'a> Painter<'a> {
     }
     /// The whole image inside `a`, keeping its shape.
     pub fn image_fit(&self, b: &Bitmap, a: Rect, opacity: f32) {
+        self.fit(b, a, opacity, false)
+    }
+    /// Align a small icon with device pixels. Avoid resampling at native size.
+    pub fn icon_fit(&self, b: &Bitmap, a: Rect) {
+        self.fit(b, a, 1.0, true)
+    }
+    fn fit(&self, b: &Bitmap, a: Rect, opacity: f32, snap: bool) {
         if !self.sees(a) {
             return;
         }
         let Some(img) = self.upload(b) else { return };
         let k = (a.w / b.w as f32).min(a.h / b.h as f32);
-        let to = r(a.center(b.w as f32 * k, b.h as f32 * k));
-        unsafe { self.dc.DrawBitmap(&img, Some(&to), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }
+        let mut to = a.center(b.w as f32 * k, b.h as f32 * k);
+        let mut filter = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+        if snap {
+            to = snap_image(to, self.scale, self.base.M31, self.base.M32);
+            if (to.w * self.scale).round() == b.w as f32 && (to.h * self.scale).round() == b.h as f32 {
+                filter = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+            }
+        }
+        unsafe { self.dc.DrawBitmap(&img, Some(&r(to)), opacity, filter, None, None) }
     }
     /// Draw inside `r` as if it were a painter of its own.
     pub fn inner(&mut self, r: Rect, draw: impl FnOnce(&mut Painter)) {

@@ -439,6 +439,7 @@ pub struct State {
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
+    pub tray_art: crate::tray_art::Cache,
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
@@ -528,6 +529,7 @@ impl State {
             shot: None,
             volume_until: None,
             tray: vec![],
+            tray_art: Default::default(),
             weather: None,
             towns: vec![],
             events: vec![],
