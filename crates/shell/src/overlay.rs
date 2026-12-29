@@ -9,6 +9,7 @@ use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
+use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Edge, Island};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
@@ -21,6 +22,7 @@ use windows::core::*;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::*;
+use windows_numerics::{Vector2, Vector3};
 
 /// Something open on a screen.
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +130,23 @@ pub enum Slot {
     Bar(Island),
 }
 
+/// Monitor-local physical pixels. Use exactly the same rounded height for
+/// both the appbar reservation and its backing visual, including fractional DPI.
+fn strip_bounds(m: &Monitor, edge: Edge, scale: f32) -> Rect {
+    let height = (layout::STRIP * scale).round().min(m.h as f32);
+    let y = if edge == Edge::Top { 0. } else { m.h as f32 - height };
+    rect(0., y, m.w as f32, height)
+}
+
+fn strip_color(p: &Palette) -> Color {
+    let neutral = if p.dark { rgb(0x101114) } else { rgb(0xe7e9ed) };
+    p.solid.mix(neutral, 0.72).alpha(1.)
+}
+
+fn show_strip(reserved: bool, solid: bool, side: Side, fullscreen: bool) -> bool {
+    reserved && solid && side == Side::Here && !fullscreen
+}
+
 pub struct Overlay {
     pub m: Monitor,
     pub scale: f32,
@@ -147,6 +166,9 @@ pub struct Overlay {
     thumbs: Thumbs,
     thumbs_at: Option<Instant>,
     thumbs_for: Vec<(isize, Rect)>,
+    // A visual on the click-through window only. The space between islands
+    // stays outside the input region.
+    strip_background: SpriteVisual,
     strip: Option<Strip>,
     strip_at: Option<Instant>,
     pub bar: Vec<(Island, Surface)>,
@@ -193,6 +215,9 @@ impl Overlay {
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        let strip_background = c.CreateSpriteVisual()?;
+        strip_background.SetIsVisible(false)?;
+        root.Children()?.InsertAtBottom(&strip_background)?;
         let glow = st.pal.accent;
         let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), glow.alpha(0.55))?;
         root.Children()?.InsertAtTop(&touch.visual)?;
@@ -216,6 +241,7 @@ impl Overlay {
             thumbs: Thumbs::new(show),
             thumbs_at: None,
             thumbs_for: vec![],
+            strip_background,
             strip: None,
             strip_at: None,
             bar: vec![],
@@ -272,6 +298,9 @@ impl Overlay {
             None => Backdrop::Live,
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
+        let color = smooth_compose::glass::ui_color(strip_color(&st.pal));
+        self.strip_background.SetBrush(&self.gfx.compositor.CreateColorBrushWithColor(color)?)?;
+        self.sync_strip();
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;
@@ -280,23 +309,30 @@ impl Overlay {
         Ok(())
     }
 
+    fn sync_strip(&self) {
+        let solid = matches!(self.style.backdrop, Backdrop::Solid);
+        let _ = self.strip_background.SetIsVisible(show_strip(self.strip.is_some(), solid, self.side, self.kept_off));
+    }
+
     /// Keep maximised windows off the bar.
     pub fn reserve(&mut self, st: &State, on: bool) {
         if !on {
-            self.strip = None;
-            self.strip_at = None;
+            self.forget_strip();
             return;
         }
-        let height = (layout::STRIP * self.scale).round() as i32;
-        self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, st.cfg.bar.edge == Edge::Top, height);
+        let r = strip_bounds(&self.m, st.cfg.bar.edge, self.scale);
+        self.strip.get_or_insert_with(|| Strip::new(self.show, win::STRIP)).set(&self.m, st.cfg.bar.edge == Edge::Top, r.h as i32);
         self.strip_at = Some(Instant::now());
+        let _ = self.strip_background.SetOffset(Vector3 { X: r.x, Y: r.y, Z: 0. });
+        let _ = self.strip_background.SetSize(Vector2 { X: r.w, Y: r.h });
+        self.sync_strip();
     }
     /// Re-apply the reserved strip if Explorer dropped it from this screen's work area.
     pub fn check_strip(&mut self, st: &State) {
         if self.strip.is_none() || self.strip_at.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
             return;
         }
-        let height = (layout::STRIP * self.scale).round() as i32;
+        let height = strip_bounds(&self.m, st.cfg.bar.edge, self.scale).h as i32;
         let top = st.cfg.bar.edge == Edge::Top;
         if smooth_platform::taskbar::work_area(self.m.id).is_some_and(|w| smooth_platform::taskbar::strip_uncovered(w, &self.m, top, height)) {
             self.reserve(st, true);
@@ -313,6 +349,7 @@ impl Overlay {
     pub fn forget_strip(&mut self) {
         self.strip = None;
         self.strip_at = None;
+        self.sync_strip();
     }
 
     /// Bring everything on this screen in line with the state.
@@ -756,6 +793,7 @@ impl Overlay {
         if was == side {
             return;
         }
+        self.sync_strip();
         if side.shows(Island::Pill) {
             let alone = side == Side::Pill;
             self.unseen |= !was.shows(Island::Pill) && self.alone != alone;
@@ -782,6 +820,7 @@ impl Overlay {
     /// Leave the edge to what is full screen: neither the pointer nor clicks end up with us there.
     pub fn keep_off(&mut self, st: &State, on: bool) {
         if std::mem::replace(&mut self.kept_off, on) != on {
+            self.sync_strip();
             self.mask(st);
         }
     }
@@ -969,6 +1008,38 @@ fn plan_thumbs(list: &[(isize, Rect)], shown: bool, pending_at: Option<Instant>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn backing_tracks_the_exact_appbar_pixels_on_each_monitor() {
+        for (w, h, x, y) in [(3440, 1440, 0, 0), (1920, 1080, -1920, 140), (2560, 1440, 200, -1440)] {
+            for dpi in [1., 1.25, 1.5, 1.75, 2.] {
+                let m = Monitor { id: 1, name: String::new(), x, y, w, h, scale: dpi, primary: x == 0 };
+                for size in [0.88, 1., 1.14, 1.3] {
+                    let scale = dpi * size;
+                    for edge in [Edge::Bottom, Edge::Top] {
+                        let r = strip_bounds(&m, edge, scale);
+                        let expected = smooth_platform::taskbar::strip_rect(&m, edge == Edge::Top, (layout::STRIP * scale).round() as i32);
+                        assert_eq!((r.x as i32 + x, r.y as i32 + y, r.right() as i32 + x, r.bottom() as i32 + y), (expected.left, expected.top, expected.right, expected.bottom));
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn backing_needs_a_visible_solid_reserved_bar() {
+        assert!(show_strip(true, true, Side::Here, false));
+        assert!(!show_strip(false, true, Side::Here, false));
+        assert!(!show_strip(true, false, Side::Here, false));
+        assert!(!show_strip(true, true, Side::Here, true));
+        for side in [Side::Gone, Side::Pill, Side::Panel] {
+            assert!(!show_strip(true, true, side, false));
+        }
+        for dark in [true, false] {
+            let p = Palette::new(dark, rgb(0x767d30), 0.67);
+            let c = strip_color(&p);
+            assert_eq!(smooth_compose::glass::ui_color(c).A, 255);
+            assert_eq!(c.luminance() < 0.2, dark);
+        }
+    }
     #[test]
     fn refreshes_do_not_starve_pending_window_previews() {
         let t0 = Instant::now();
