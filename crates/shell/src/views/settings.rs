@@ -323,8 +323,12 @@ fn rows(l: &mut List, p: Page) {
             }
             l.toggle(tr("Find files"), "", cfg.search.files, |c| c.search.files ^= true);
             if cfg.search.files {
-                let info = if cfg.search.global_files { tr("Names only. The index stays in memory.") } else { tr("Uses the index Windows already keeps") };
+                let info = if cfg.search.global_files { tr("File and folder names only") } else { tr("Uses the index Windows already keeps") };
                 l.toggle(tr("Search all local drives"), info, cfg.search.global_files, |c| c.search.global_files ^= true);
+                if cfg.search.global_files {
+                    let note = if cfg.search.save_file_index { tr("Encrypted on this PC. Turning this off clears the saved index.") } else { tr("Names only. The index stays in memory.") };
+                    l.toggle(tr("Fast search after restart"), note, cfg.search.save_file_index, |c| c.search.save_file_index ^= true);
+                }
             }
             l.section(tr("Start"));
             if !privacy::ENABLED {

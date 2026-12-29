@@ -294,6 +294,8 @@ impl App {
         }
         st.battery = power::battery();
         st.autostart = crate::install::autostart();
+        let mut files = jobs::Files::default();
+        files.configure(&link, &st.cfg.search);
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: (!privacy::ENABLED).then(|| media::start(link.post(Msg::Track), link.post(Msg::Players))),
@@ -304,7 +306,7 @@ impl App {
             stats: jobs::stats(&link),
             clips: (!privacy::ENABLED).then(|| jobs::clips(&link)),
             loader: Loader::new(&link),
-            files: Default::default(),
+            files,
         };
         let mut a = App {
             gfx,
@@ -1457,7 +1459,7 @@ impl App {
         self.st.indexed.clear();
         if crate::search::needs_files(&self.st) && self.panel() == Some(&What::Start) {
             self.st.file_pending = true;
-            self.later(Tick::Files, 90);
+            self.later(Tick::Files, if self.st.cfg.search.keeps_file_index() { 32 } else { 90 });
         }
     }
 
@@ -2485,8 +2487,12 @@ impl App {
             self.st.towns.clear();
             self.later(Tick::Weather, 0);
         }
-        if was.search.files != now.search.files || was.search.global_files != now.search.global_files || was.search.project_roots != now.search.project_roots {
-            self.to.files = Default::default();
+        if was.search.files != now.search.files
+            || was.search.global_files != now.search.global_files
+            || was.search.save_file_index != now.search.save_file_index
+            || was.search.project_roots != now.search.project_roots
+        {
+            self.to.files.configure(&self.link, &now.search);
             self.st.results.clear();
             self.st.projects.clear();
             self.projects_at = None;

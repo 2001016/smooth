@@ -333,6 +333,16 @@ pub struct Files {
     current: Option<Arc<str>>,
 }
 impl Files {
+    pub fn configure(&mut self, link: &Link, cfg: &smooth_core::config::SearchCfg) {
+        // Invalidate the old writer before purging or allowing a new one.
+        *self = Self::default();
+        if cfg.keeps_file_index() {
+            self.local = os::files::local::Search::start(cfg.project_roots.clone(), true, link.post(Msg::Files));
+        } else {
+            os::files::local::forget_cache();
+        }
+    }
+
     pub fn clear(&mut self) {
         if self.current.take().is_some() {
             if let Some(local) = &self.local {
@@ -353,7 +363,7 @@ impl Files {
         self.current = Some(query.clone());
         if cfg.global_files {
             if self.local.is_none() {
-                self.local = os::files::local::Search::start(cfg.project_roots.clone(), link.post(Msg::Files));
+                self.local = os::files::local::Search::start(cfg.project_roots.clone(), cfg.save_file_index, link.post(Msg::Files));
             }
             if self.local.as_ref().is_some_and(|index| index.set(Some(query.clone()))) {
                 return;

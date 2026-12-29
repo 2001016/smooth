@@ -31,9 +31,9 @@ cargo build --release --locked -p smooth-shell --features privacy
 
 按 Win 直接输入应用、窗口、文件或项目文件夹名称。点击「全部」「应用」「已打开的窗口」「文件夹」「文件」切换范围。Ctrl + Tab 切换分类，方向键或滚轮移动选择，Page Up / Page Down 翻页。Enter 打开，选择文件或文件夹后 Ctrl + Enter 可在资源管理器中定位。
 
-「设置 → 开始和搜索」默认启用「搜索文件」和「搜索所有本地磁盘」。第一次搜索时，Smooth 在后台为本地固定磁盘上的普通文件和文件夹建立内存索引。直接输入 `调研笔记.txt`、`研笔`、`笔记 调研`、`调研 *.txt` 或 `dybj`。按名称匹配，忽略大小写，不读取文档正文。等「正在搜索文件…」消失后可看到完整排序。每次最多返回 160 个文件和 96 个文件夹。
+「设置 → 开始和搜索」默认启用「搜索文件」「搜索所有本地磁盘」和「重启后快速搜索」。首次启用时，Smooth 在后台建立文件名索引。之后启动时直接加载本机加密缓存，优先通过 NTFS 变更日志更新离线期间有变化的目录。直接输入 `调研笔记.txt`、`研笔`、`笔记 调研`、`调研 *.txt` 或 `dybj`。按名称匹配，忽略大小写，不读取文档正文。等「正在搜索文件…」消失后可看到完整排序。每次最多返回 160 个文件和 96 个文件夹。
 
-隐私版不保存名称索引或查询记录，关闭最近文档和网页搜索。跳过隐藏、系统、重解析点和云端占位项等。关闭「搜索所有本地磁盘」会释放该索引，改用 Windows 已有索引。详见[搜索示例与范围](docs/PRIVACY.zh-CN.md#win-键全局搜索)。
+隐私版不保存查询记录，关闭最近文档和网页搜索。跳过隐藏、系统、重解析点和云端占位项等。关闭「重启后快速搜索」可清除已保存的索引，恢复只用内存的模式。关闭「搜索所有本地磁盘」会清除该缓存，改用 Windows 已有索引。详见[搜索示例与范围](docs/PRIVACY.zh-CN.md#win-键全局搜索)。
 
 项目目录可通过本机配置文件 %LOCALAPPDATA%\Smooth\Privacy\config.toml 的现有 `[search]` 段设置，范围由 `project_roots` 指定，例如 `project_roots = ['D:\Projects']`。请先退出 Smooth 再手动编辑配置。
 
@@ -111,7 +111,7 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
 its file is, or uninstalls it.
 
-Press Win to search file and folder names on local fixed drives, including folders outside Windows Search. The in-memory index builds on demand. Turn off **Search all local drives** to use the Windows index. Configured project roots keep their own ranking. The privacy build disables recent documents and web results.
+Press Win to search file and folder names on local fixed drives, including folders outside Windows Search. After the first background scan, Smooth loads encrypted local snapshots and reconciles changed directories using the NTFS journal when available. Turn off **Fast search after restart** to erase those snapshots and keep the index in memory only. Turn off **Search all local drives** to use the Windows index. Configured project roots keep their own ranking. The privacy build disables recent documents and web results.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 

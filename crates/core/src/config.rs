@@ -264,8 +264,10 @@ pub struct SearchCfg {
     /// Optional local roots whose subfolders are searchable outside the Windows index.
     pub project_roots: Vec<String>,
     pub files: bool,
-    /// Include ordinary local names outside the Windows index, in memory only.
+    /// Include ordinary local names outside the Windows index.
     pub global_files: bool,
+    /// Keep encrypted, per-user name checkpoints between launches.
+    pub save_file_index: bool,
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
@@ -392,9 +394,15 @@ impl Default for WeatherCfg {
         Self { town: None, units: Units::Celsius }
     }
 }
+impl SearchCfg {
+    pub fn keeps_file_index(&self) -> bool {
+        self.files && self.global_files && self.save_file_index
+    }
+}
+
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, project_roots: vec![], files: true, global_files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, project_roots: vec![], files: true, global_files: true, save_file_index: true, recent: true, all_apps: true }
     }
 }
 impl Default for Alerts {
@@ -610,14 +618,18 @@ mod tests {
     #[test]
     fn all_drives_by_default_and_keep_explicit_search_preferences() {
         let mut c = Config::parse("[search]\nproject_roots=['D:\\Projects']");
-        assert!(c.search.global_files && c.search.files);
+        assert!(c.search.keeps_file_index());
         c.search.global_files = false;
         c.restrict_to_local();
         let restored = Config::parse(&toml::to_string(&c).unwrap());
         assert!(!restored.search.global_files && restored.search.files);
         assert_eq!(restored.search.project_roots, [r"D:\Projects"]);
         let off = Config::parse("[search]\nfiles=false");
-        assert!(!off.search.files);
+        assert!(!off.search.files && !off.search.keeps_file_index());
+        assert!(!restored.search.keeps_file_index());
+        let memory = Config::parse("[search]\nsave_file_index=false");
+        assert!(memory.search.files && memory.search.global_files && !memory.search.keeps_file_index());
+        assert!(!Config::parse(&toml::to_string(&memory).unwrap()).search.save_file_index);
     }
 
     #[test]

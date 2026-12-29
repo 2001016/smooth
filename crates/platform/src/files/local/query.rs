@@ -86,6 +86,7 @@ impl Query {
 const FILE: u32 = u32::MAX;
 #[derive(Default, PartialEq, Eq)]
 pub(super) struct Page {
+    pub directory_id: u64,
     text: String,
     rows: Vec<Row>,
     mask: u64,
@@ -109,16 +110,68 @@ fn mask(text: &str) -> u64 {
 
 impl Page {
     pub fn push(&mut self, name: &str, folder: bool, modified: u64) {
-        let at = self.text.len() as u32;
-        self.text.push_str(name);
-        let folded = if name.chars().any(char::is_uppercase) { name.to_lowercase() } else { String::new() };
-        let py = if name.is_ascii() { String::new() } else { initials(name) };
-        self.text.push_str(&folded);
-        self.text.push_str(&py);
-        self.mask |= mask(if folded.is_empty() { name } else { &folded }) | mask(&py);
         // Seconds since 1970 fit in four bytes. Used only to break score ties.
         let modified = (modified / 10_000_000).saturating_sub(11_644_473_600).min(u32::MAX as u64) as u32;
-        self.rows.push(Row { at, original: name.len() as u16, folded: folded.len() as u16, initials: py.len() as u16, child: if folder { 0 } else { FILE }, modified });
+        self.add(name, folder, modified);
+    }
+
+    fn add(&mut self, name: &str, folder: bool, modified: u32) {
+        let at = self.text.len() as u32;
+        self.text.push_str(name);
+        let start = self.text.len();
+        if name.is_ascii() {
+            if name.as_bytes().iter().any(u8::is_ascii_uppercase) {
+                self.text.push_str(name);
+                self.text[start..].make_ascii_lowercase();
+            }
+        } else if name.chars().any(char::is_uppercase) {
+            self.text.push_str(&name.to_lowercase());
+        }
+        let folded = self.text.len() - start;
+        self.mask |= mask(if folded == 0 { name } else { &self.text[start..] });
+        let py = if name.is_ascii() { String::new() } else { initials(name) };
+        self.text.push_str(&py);
+        self.mask |= mask(&py);
+        self.rows.push(Row { at, original: name.len() as u16, folded: folded as u16, initials: py.len() as u16, child: if folder { 0 } else { FILE }, modified });
+    }
+
+    // Only original names, directory IDs, file/folder flags and tie-break dates
+    // persist. All search keys and indices are derived again in memory.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) {
+        out.extend(self.directory_id.to_le_bytes());
+        out.extend((self.rows.len() as u32).to_le_bytes());
+        for row in &self.rows {
+            let len = row.original | if row.child == FILE { 0 } else { 0x8000 };
+            out.extend(len.to_le_bytes());
+            out.extend(row.modified.to_le_bytes());
+            out.extend_from_slice(self.parts(row).0.as_bytes());
+        }
+    }
+
+    pub(super) fn decode(input: &mut &[u8]) -> Option<Self> {
+        let directory_id = u64::from_le_bytes(input.split_off(..8)?.try_into().ok()?);
+        let count = u32::from_le_bytes(input.split_off(..4)?.try_into().ok()?) as usize;
+        if count > input.len() / 7 || count > 4_000_000 {
+            return None;
+        }
+        let mut page = Self { directory_id, rows: Vec::with_capacity(count), text: String::with_capacity((count * 28).min(input.len())), mask: 0 };
+        for _ in 0..count {
+            let len = u16::from_le_bytes(input.split_off(..2)?.try_into().ok()?);
+            let folder = len & 0x8000 != 0;
+            let modified = u32::from_le_bytes(input.split_off(..4)?.try_into().ok()?);
+            let name = std::str::from_utf8(input.split_off(..(len & 0x7fff) as usize)?).ok()?;
+            if name.is_empty()
+                || name.len() > 1024
+                || matches!(name, "." | "..")
+                || name.as_bytes().iter().any(|b| matches!(b, b'/' | b'\\' | b':' | 0))
+                || folder && (name.starts_with('.') || name.eq_ignore_ascii_case("AppData"))
+            {
+                return None;
+            }
+            page.add(name, folder, modified);
+        }
+        page.finish();
+        Some(page)
     }
 
     fn parts(&self, row: &Row) -> (&str, &str, &str) {
@@ -142,6 +195,10 @@ impl Page {
                 row.child = add(slot, &self.text[start..start + row.original as usize]) as u32;
             }
         }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.rows.len()
     }
 
     pub fn finish(&mut self) {
