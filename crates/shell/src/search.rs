@@ -94,8 +94,17 @@ pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     h
 }
 
+pub fn open_action(st: &State, path: &str, folder: bool) -> Act {
+    if folder && st.cfg.search.arke.configured() {
+        Act::OpenFolder(path.into())
+    } else {
+        Act::Url(path.into())
+    }
+}
+
 pub fn file_hit_for(st: &State, f: &smooth_platform::files::Hit) -> Hit {
     let mut h = file_hit(f);
+    h.act = open_action(st, &f.path, f.folder);
     h.more = actions(st, &f.path, f.folder);
     h
 }
@@ -112,7 +121,7 @@ pub fn actions(st: &State, path: &str, folder: bool) -> Vec<(char, &'static str,
             }
         }
     }
-    if st.cfg.search.arke.configured() {
+    if !folder && st.cfg.search.arke.configured() {
         v.push((g::FOLDER, tr("Locate in Arke"), Act::LocateArke(path.into())));
     }
     v
@@ -224,6 +233,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     }
     if st.cfg.search.files && matches!(st.scope, Scope::All | Scope::Folders | Scope::Files) {
         let mut seen = std::collections::HashSet::new();
+        let mut directories = std::collections::HashSet::new();
         if st.scope == Scope::All {
             // A desktop executable can also arrive as a file result.
             for h in &v {
@@ -238,7 +248,17 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             if (st.scope == Scope::Folders && !file.folder) || (st.scope == Scope::Files && (file.folder || !st.file_kind.allows(file))) {
                 return;
             }
-            if seen.insert(file.path.to_lowercase()) {
+            let key = file.path.to_lowercase();
+            // An actual folder wins over a recent-file suggestion or an app
+            // with the same path. Never probe the disk on the input thread.
+            if file.folder && directories.insert(key.clone()) && seen.contains(&key) {
+                v.retain(|h| match &h.act {
+                    Act::Launch(id) | Act::Url(id) => id.to_lowercase() != key,
+                    _ => true,
+                });
+                seen.remove(&key);
+            }
+            if seen.insert(key) {
                 let mut h = file_hit_for(st, file);
                 h.score = score;
                 v.push(h);
@@ -277,6 +297,12 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             if let Some(score) = local.score(f) {
                 add(f, score);
             }
+        }
+        if st.scope == Scope::All && !directories.is_empty() {
+            v.retain(|hit| match &hit.act {
+                Act::Launch(id) => !st.app(id).is_some_and(|a| directories.contains(&a.target.to_lowercase())),
+                _ => true,
+            });
         }
     }
     v.retain(|h| match st.scope {
@@ -323,6 +349,28 @@ mod tests {
             assert!(score(label).is_some() && score(english).is_some());
         }
         assert!(command_score("sz", "设置", "Settings", &Act::Open(What::Settings(Page::General))).is_some());
+    }
+    #[test]
+    fn directory_wins_over_recent_files_and_uses_arke_even_without_auto_search() {
+        let mut st = state();
+        let parsed = smooth_core::config::Config::parse(
+            r"[search]
+project_roots = ['D:/', 'D:/Docs/']
+workspaces = ['D:\Docs\成本\']",
+        );
+        assert_eq!(parsed.search.project_roots, [r"D:\", r"D:\Docs"]);
+        assert_eq!(parsed.search.workspaces, [r"D:\Docs\成本"]);
+        st.cfg.search.files = true;
+        st.cfg.search.recent = true;
+        st.cfg.search.arke.path = r"D:\tools\arke.exe".into();
+        st.cfg.search.arke.sha256 = "a".repeat(64);
+        st.cfg.search.auto_arke = false;
+        let path = r"D:\Docs\成本";
+        st.recent.push(("成本".into(), path.into()));
+        st.indexed.push(smooth_platform::files::Hit { name: "成本".into(), path: path.into(), folder: true });
+        let all = results(&st, "成本");
+        assert_eq!(all.iter().filter(|h| matches!(&h.icon,IconRef::File(p) if p==path)).count(), 1);
+        assert!(all.iter().any(|h| matches!(&h.act,Act::OpenFolder(p) if p==path)));
     }
     #[test]
     fn project_mode_excludes_every_other_source_even_for_identical_queries() {

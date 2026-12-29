@@ -1,6 +1,8 @@
 //! Processor, memory, disks, network traffic. Read only while something shows them.
 mod gpu;
-pub use gpu::Gpu;
+mod network;
+pub use gpu::{Gpu, GpuProcess};
+pub use network::NetProcess;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -40,6 +42,10 @@ pub struct Stats {
     pub mem_total: u64,
     pub disks: Vec<Disk>,
     pub gpus: Vec<Gpu>,
+    /// None when not requested, warming up or unsupported. An empty list means idle.
+    pub gpu_top: Option<Vec<GpuProcess>>,
+    /// Established TCP connections. When byte counters are unavailable, sorted by count.
+    pub net_top: Option<Vec<NetProcess>>,
     /// Bytes per second.
     pub down: f64,
     pub up: f64,
@@ -58,6 +64,7 @@ pub struct Sampler {
     /// Physical counters and sample time. Never sum partitions of one device.
     drives: HashMap<u32, (DISK_PERFORMANCE, Instant)>,
     gpu: Option<gpu::Monitor>,
+    tcp: Option<network::Monitor>,
     /// `(creation_time, kernel + user)` per PID for `top()`.
     per_process: HashMap<u32, (u64, u64)>,
     process_total: u64,
@@ -81,11 +88,20 @@ impl Sampler {
         self.monitored(disks, disk_activity, false)
     }
     pub fn monitored(&mut self, disks: bool, disk_activity: bool, graphics: bool) -> Stats {
-        let gpus = if graphics {
-            self.gpu.get_or_insert_with(Default::default).sample()
+        self.detailed(disks, disk_activity, graphics, false, false)
+    }
+    pub fn detailed(&mut self, disks: bool, disk_activity: bool, graphics: bool, gpu_top: bool, net_top: bool) -> Stats {
+        let (gpus, gpu_top) = if graphics || gpu_top {
+            self.gpu.get_or_insert_with(Default::default).sample(gpu_top)
         } else {
             self.gpu = None;
-            Vec::new()
+            (Vec::new(), None)
+        };
+        let net_top = if net_top {
+            self.tcp.get_or_insert_with(Default::default).sample()
+        } else {
+            self.tcp = None;
+            None
         };
         let (idle, total) = cpu_times();
         let (di, dt) = (idle.saturating_sub(self.cpu.0), total.saturating_sub(self.cpu.1));
@@ -109,7 +125,17 @@ impl Sampler {
         } else {
             self.drives.clear();
         }
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, gpus, down, up }
+        Stats {
+            cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 },
+            mem_used: m.ullTotalPhys - m.ullAvailPhys,
+            mem_total: m.ullTotalPhys,
+            disks: list,
+            gpus,
+            gpu_top,
+            net_top,
+            down,
+            up,
+        }
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.
@@ -188,6 +214,24 @@ impl Sampler {
         }
         out.truncate(n);
         out
+    }
+}
+
+/// Read both fields from the same limited handle. PIDs alone can be reused.
+fn identity(pid: u32) -> Option<(String, u64)> {
+    if pid <= 4 {
+        return None;
+    }
+    // SAFETY: valid output buffers for the duration of each call. Close before returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut creation, mut exit, mut kernel, mut user) = Default::default();
+        let mut path = [0u16; 1024];
+        let mut len = path.len() as u32;
+        let valid =
+            GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user).is_ok() && QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(handle);
+        (valid && len > 0 && ft(creation) != 0).then(|| (String::from_utf16_lossy(&path[..len as usize]), ft(creation)))
     }
 }
 

@@ -122,3 +122,30 @@ fn background_work_stops_before_launch_for_invalid_or_cancelled_searches() {
     assert_eq!(search("content:secret"), Err(Error::UnsupportedQuery));
     assert_eq!(search_folders("", "", &[r"\\other\root".into()], "预算", Kind::All, false, &stop), Err(Error::InvalidPath));
 }
+
+#[test]
+fn folder_browse_reveal_and_stale_file_are_distinct() {
+    let p = r"D:\项目 A\技术 & 成本";
+    let browse = open_request(p, OpenMode::Folder, true).unwrap();
+    assert_eq!(browse, json!({"v":1,"cmd":"open","path":p,"new_tab":true}));
+    let reveal = open_request(p, OpenMode::Reveal, true).unwrap();
+    assert_eq!(reveal, json!({"v":1,"cmd":"open","path":r"D:\项目 A","select":["技术 & 成本"],"new_tab":true}));
+    assert_eq!(open_request(p, OpenMode::Folder, false), Err(Error::InvalidPath));
+    assert_eq!(open_request(p, OpenMode::Reveal, false).unwrap()["path"], p);
+}
+
+#[test]
+fn fixed_monitor_destinations() {
+    use ArgusPage::*;
+    let pages = [Processes, Performance, Services, Startup, Network];
+    assert_eq!(pages.map(ArgusPage::slug), ["processes", "performance", "services", "startup", "network"]);
+    assert_eq!(pages.map(ArgusPage::shortcut), ["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5"]);
+}
+
+#[test]
+fn explicit_folder_open_checks_the_pin_even_without_system_association() {
+    let dir = Fixture::new("open");
+    let path = dir.0.to_str().unwrap();
+    assert_eq!(open_folder("", "", path), Err(Error::Unconfigured));
+    assert_eq!(open_folder("", "", &format!(r"{path}\missing")), Err(Error::InvalidPath));
+}

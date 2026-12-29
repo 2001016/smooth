@@ -4,6 +4,29 @@
 mod cache;
 mod journal;
 mod protect;
+
+/// Reuse account-bound storage for local diagnostics. There is no plaintext fallback.
+pub fn save_diagnostics(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let data = protect::seal(bytes).ok_or_else(|| std::io::Error::other("account protection unavailable"))?;
+    smooth_core::store::write_atomic(path, &data)
+}
+pub fn load_diagnostics(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path).ok()?;
+    const MAX: u64 = 2 * 1024 * 1024;
+    let size = file.metadata().ok()?.len();
+    if size > MAX {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(MAX + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 != size {
+        return None;
+    }
+    protect::open(&bytes)
+}
 mod query;
 mod read;
 mod snapshot;

@@ -143,6 +143,7 @@ pub fn key(st: &State, w: &What) -> Key {
             String::new(),
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
+        What::Widget(I::Cpu | I::Memory | I::Disk | I::Gpu | I::Network) => (format!("{w:?}"), st.load_window.to_string()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.

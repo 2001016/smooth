@@ -1156,6 +1156,7 @@ impl App {
             VK_G => "ms-gamebar:",
             VK_I => "ms-settings:",
             VK_P => "DisplaySwitch.exe",
+            VK_E if self.st.cfg.search.arke.configured() => return self.act(Act::ArkeHome, self.keyboard()),
             VK_E => "explorer.exe",
             VK_R => {
                 self.close(false);

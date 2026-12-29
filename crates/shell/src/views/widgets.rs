@@ -12,12 +12,9 @@ use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
 use smooth_platform::wins::Win;
 
+mod monitor;
+
 const PAD: f32 = 18.0;
-const TOP: usize = 6;
-const METRIC_HEADER: f32 = 42.0;
-const MONITOR_W: f32 = 408.0;
-const DISK_ROW: f32 = 150.;
-const GPU_ROW: f32 = 148.;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
@@ -33,10 +30,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (MONITOR_W, (PAD * 2.0 + METRIC_HEADER + 136.0 + 34.0 + TOP as f32 * 38.0).min(max)),
-            Island::Network => (MONITOR_W, PAD * 2.0 + METRIC_HEADER + 150.0 + 84.0),
-            Island::Disk => (MONITOR_W, (PAD * 2. + METRIC_HEADER + st.stats.disks.len().max(1) as f32 * DISK_ROW + 36.).min(max).min(594.)),
-            Island::Gpu => (MONITOR_W, (PAD * 2. + METRIC_HEADER + st.stats.gpus.len().max(1) as f32 * GPU_ROW).min(max).min(548.)),
+            Island::Memory | Island::Cpu | Island::Network | Island::Disk | Island::Gpu => monitor::size(st, ctx, *i),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
@@ -59,22 +53,6 @@ fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     ui.text(s, h, 15.0, 600, ui.c.text);
 }
 
-/// All views stay reachable even when the bar only shows one metric.
-fn metric_tabs(ui: &mut Ui, area: &mut Rect, current: Island) {
-    let mut row = area.cut_top(METRIC_HEADER).cut_top(30.0);
-    let items = [(Island::Cpu, "CPU"), (Island::Memory, tr("Memory")), (Island::Network, tr("Network")), (Island::Gpu, "GPU"), (Island::Disk, tr("Disks"))];
-    let widths = items.map(|(_, name)| ui.p.measure(name, 13., 600) + 20.);
-    let padding = (row.w - 12. - widths.iter().sum::<f32>()) / 5.;
-    for (w, (metric, title)) in widths.into_iter().zip(items) {
-        let r = row.cut_left(w + padding);
-        row.cut_left(3.);
-        let on = metric == current;
-        let kind = if on { Kind::Primary } else { Kind::Quiet };
-        let action = if on { Act::None } else { Act::Open(What::Widget(metric)) };
-        ui.button(r, None, title, kind, action).role = Role::Radio(on);
-    }
-}
-
 pub fn draw(ui: &mut Ui, w: &What) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
@@ -91,33 +69,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         _ => return,
     };
     match i {
-        Island::Memory | Island::Cpu => {
-            let memory = i == Island::Memory;
-            let metric = if memory { Metric::Memory } else { Metric::Cpu };
-            metric_tabs(ui, &mut a, i);
-            let h = (a.h - 34.0 - TOP as f32 * 32.0 - 12.0).clamp(96.0, 124.0);
-            load_chart(ui, a.cut_top(h), metric);
-            a.cut_top(12.0);
-            top(ui, a, memory);
-        }
-        Island::Network => {
-            metric_tabs(ui, &mut a, i);
-            network_chart(ui, a);
-        }
-        Island::Disk | Island::Gpu => {
-            metric_tabs(ui, &mut a, i);
-            let (n, h) = if i == Island::Disk {
-                ui.button(a.cut_bottom(34.), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
-                (st.stats.disks.len(), DISK_ROW)
-            } else {
-                (st.stats.gpus.len(), GPU_ROW)
-            };
-            if n == 0 {
-                ui.center(tr("Not available"), a, 13., 500, c.dim);
-            } else {
-                ui.out.body = Some((a, n as f32 * h));
-            }
-        }
+        Island::Memory | Island::Cpu | Island::Network | Island::Disk | Island::Gpu => monitor::draw(ui, a, i),
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
@@ -239,25 +191,6 @@ fn share(v: f32) -> String {
     let p = v * 100.0;
     let s = if p < 9.95 { format!("{p:.1}") } else { format!("{p:.0}") };
     smooth_core::i18n::percent(if smooth_core::i18n::decimal_comma() { s.replace('.', ",") } else { s })
-}
-fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
-    let (st, c) = (ui.st, ui.c);
-    let mut label = a.cut_top(28.0);
-    if memory {
-        let size = format!("{} / {}", bytes(st.stats.mem_used), bytes(st.stats.mem_total));
-        let width = ui.p.measure(&size, 11.5, 400) + 6.0;
-        ui.right(&size, label.cut_right(width), 11.5, 400, c.dim);
-    }
-    ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, label, 12.5, 600, c.dim);
-    a.cut_top(6.0);
-    let row_h = (a.h / TOP as f32).min(38.0);
-    for p in st.top.iter().take(TOP) {
-        let mut r = a.cut_top(row_h);
-        ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
-        r.cut_left(10.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
-        ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
-    }
 }
 
 fn weather(ui: &mut Ui, mut a: Rect) {
@@ -655,17 +588,8 @@ fn disk_card(ui: &mut Ui, r: Rect, d: &smooth_platform::stats::Disk) {
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
-    if *w == What::Widget(Island::Gpu) {
-        for (i, d) in st.stats.gpus.iter().enumerate() {
-            gpu_card(ui, a.cut_top(GPU_ROW).cut_top(GPU_ROW - 10.), d, i);
-        }
-        return;
-    }
-    if *w == What::Widget(Island::Disk) {
-        for d in &st.stats.disks {
-            disk_card(ui, a.cut_top(DISK_ROW).cut_top(DISK_ROW - 10.), d);
-        }
-        return;
+    if let What::Widget(i @ (Island::Memory | Island::Cpu | Island::Network | Island::Disk | Island::Gpu)) = w {
+        return monitor::body(ui, *i);
     }
     if *w == What::Widget(Island::Ai) {
         let all: Vec<_> = plans(st).cloned().collect();

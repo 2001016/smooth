@@ -142,6 +142,7 @@ fn local_command(exe: &str) -> Result<Command, Error> {
     cmd.env_clear();
     for key in [
         "SystemRoot",
+        "SystemDrive",
         "windir",
         "TEMP",
         "TMP",
@@ -175,10 +176,89 @@ fn local_command(exe: &str) -> Result<Command, Error> {
     Ok(cmd)
 }
 
-/// No arguments. Let Argus manage its own single-instance behavior.
+/// Only documented Argus pages can be requested. No arbitrary arguments,
+/// paths, process names or user queries are forwarded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgusPage {
+    Processes,
+    Performance,
+    Services,
+    Startup,
+    Network,
+}
+impl ArgusPage {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Processes => "processes",
+            Self::Performance => "performance",
+            Self::Services => "services",
+            Self::Startup => "startup",
+            Self::Network => "network",
+        }
+    }
+
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            Self::Processes => "Ctrl+1",
+            Self::Performance => "Ctrl+2",
+            Self::Services => "Ctrl+3",
+            Self::Startup => "Ctrl+4",
+            Self::Network => "Ctrl+5",
+        }
+    }
+}
+
 pub fn launch_argus(exe: &str, sha256: &str) -> Result<(), Error> {
+    start_argus(exe, sha256, None).map(|_| ())
+}
+
+pub fn launch_argus_page(exe: &str, sha256: &str, page: ArgusPage) -> Result<(), Error> {
+    start_argus(exe, sha256, Some(page)).map(|_| ())
+}
+
+/// Older Argus only activates the existing instance on a second launch.
+/// Report a quick handoff so the caller can show that page's keyboard shortcut.
+pub fn start_argus(exe: &str, sha256: &str, page: Option<ArgusPage>) -> Result<bool, Error> {
     let _lock = ARGUS.try_lock().map_err(|_| Error::Busy)?;
     let (mut cmd, _guard) = verified(Tool::Argus, exe, sha256)?;
+    if let Some(page) = page {
+        cmd.args(["--page", page.slug()]);
+    }
+    let mut process = cmd.spawn().map_err(|_| Error::Failed)?;
+    let wait = if page.is_some() { 750 } else { 250 };
+    for _ in 0..wait / 50 {
+        std::thread::sleep(Duration::from_millis(50));
+        if let Some(status) = process.try_wait().map_err(|_| Error::Failed)? {
+            return if status.success() { Ok(true) } else { Err(Error::Failed) };
+        }
+    }
+    Ok(false)
+}
+
+// Follow Arke's own account-level switches, even after the user changes
+// them while Smooth is open. Never execute a command read from the registry.
+fn selected_handler(exe: &str, home: bool) -> bool {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+    let (key, args) =
+        if home { (r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command", "--home") } else { (r"Software\Classes\Folder\shell\open\command", r#""%1""#) };
+    !exe.is_empty() && crate::util::reg_text(HKEY_CURRENT_USER, key, "").is_some_and(|s| s.eq_ignore_ascii_case(&format!("\"{exe}\" {args}")))
+}
+
+/// If Smooth received Win+E instead of Windows, honor the registered
+/// handler. False means that Windows should handle the shortcut normally.
+pub fn arke_home(exe: &str, sha256: &str) -> Result<bool, Error> {
+    if !selected_handler(exe, true) {
+        return Ok(false);
+    }
+    let (mut cmd, _guard) = verified(Tool::Arke, exe, sha256)?;
+    if check_window(exe)? != Some(true) {
+        cmd.arg("--new-window");
+    }
+    cmd.arg("--home");
+    activate_arke(cmd).map(|_| true)
+}
+
+fn activate_arke(mut cmd: Command) -> Result<(), Error> {
     let mut process = cmd.spawn().map_err(|_| Error::Failed)?;
     std::thread::sleep(Duration::from_millis(250));
     match process.try_wait() {
@@ -188,26 +268,74 @@ pub fn launch_argus(exe: &str, sha256: &str) -> Result<(), Error> {
     }
 }
 
-fn check_window(exe: &str) -> Result<(), Error> {
+/// None for no existing window. A restored but invisible window may still
+/// acknowledge requests without displaying the target directory.
+fn check_window(exe: &str) -> Result<Option<bool>, Error> {
     match unsafe { FindWindowW(w!("ArkeWindow"), None) } {
         Ok(hwnd) => {
             let owner = crate::util::process_path(crate::wins::pid(hwnd)).ok_or(Error::Unavailable)?;
             if !owner.eq_ignore_ascii_case(exe) {
                 return Err(Error::Changed);
             }
-            Ok(())
+            Ok(Some(unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool() }))
         }
-        Err(_) => Ok(()),
+        Err(_) => Ok(None),
     }
 }
 
 /// Arke v1 only confirms acceptance, not that selection has completed.
 pub fn locate(exe: &str, sha256: &str, path: &str) -> Result<(), Error> {
+    open_arke(exe, sha256, path, OpenMode::Locate)
+}
+
+/// Recheck a directory result at activation. A stale folder hit must never
+/// become an instruction to execute a file now occupying that path.
+pub fn open_folder(exe: &str, sha256: &str, path: &str) -> Result<(), Error> {
+    if !Path::new(path).is_dir() {
+        return Err(Error::InvalidPath);
+    }
+    // Search explicitly targets the bound application, independently of
+    // Windows' default verb. This also works in Arke portable mode.
+    open_arke(exe, sha256, path, OpenMode::Folder)
+}
+
+/// "Show in folder" selects the directory itself instead of browsing inside it.
+pub fn reveal(exe: &str, sha256: &str, path: &str) -> Result<(), Error> {
+    if !selected_handler(exe, false) || !local(path) {
+        crate::util::reveal(path);
+        return Ok(());
+    }
+    open_arke(exe, sha256, path, OpenMode::Reveal)
+}
+#[derive(Clone, Copy, PartialEq)]
+enum OpenMode {
+    Locate,
+    Folder,
+    Reveal,
+}
+
+fn open_request(path: &str, mode: OpenMode, folder: bool) -> Result<Value, Error> {
+    if !folder && mode == OpenMode::Folder {
+        return Err(Error::InvalidPath);
+    }
+    if mode == OpenMode::Reveal && folder {
+        let p = Path::new(path);
+        let dir = p.parent().and_then(Path::to_str).ok_or(Error::InvalidPath)?;
+        let name = p.file_name().and_then(|s| s.to_str()).ok_or(Error::InvalidPath)?;
+        return Ok(json!({"v":1, "cmd":"open", "path":dir, "select":[name],"new_tab":true}));
+    }
+    Ok(json!({"v":1, "cmd":"open", "path":path, "new_tab":true}))
+}
+fn open_arke(exe: &str, sha256: &str, path: &str, mode: OpenMode) -> Result<(), Error> {
     let _lock = LOCATE.try_lock().map_err(|_| Error::Busy)?;
     let (cmd, _guard) = verified(Tool::Arke, exe, sha256)?;
-    check_window(exe)?;
-    check_path(path, false)?;
-    let request = json!({"v":1, "cmd":"open", "path":path, "new_tab":true});
+    let visible = check_window(exe)?;
+    let request = open_request(path, mode, check_path(path, false)?)?;
+    if mode == OpenMode::Folder && visible == Some(false) {
+        let mut cmd = cmd;
+        cmd.args(["--new-window", path]);
+        return activate_arke(cmd);
+    }
     let reply = request_api(cmd, request, Duration::from_secs(25))?;
     if reply["ok"] != true {
         return Err(Error::Failed);

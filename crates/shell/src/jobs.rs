@@ -36,7 +36,7 @@ pub enum Msg {
     Tray(os::tray::Event),
     TrayArt(Arc<crate::tray_art::Request>, Pixels),
     Windows(os::wins::Change),
-    Stats(Instant, os::stats::Stats, Option<(bool, Vec<os::stats::Process>)>),
+    Stats(Instant, os::stats::Stats, Option<(bool, Vec<os::stats::Process>)>, [Option<String>; 2]),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -54,6 +54,8 @@ pub enum Msg {
     Recent(Vec<(String, String)>),
     Files(os::files::local::Batch),
     ToolBound(os::bridge::Tool, Result<smooth_core::config::LocalTool, os::bridge::Error>),
+    Incidents(crate::incidents::Incidents),
+    ArgusHint(os::bridge::ArgusPage),
     ToolOpened(os::bridge::Tool, Result<(), os::bridge::Error>),
     ArkeHits(u64, Result<os::bridge::Search, os::bridge::Error>),
     Projects(Vec<String>, Vec<os::files::projects::Project>),
@@ -223,6 +225,9 @@ pub struct StatsAsk {
     pub disk_activity: bool,
     pub graphics: bool,
     pub top: Option<bool>,
+    pub gpu_top: bool,
+    pub net_top: bool,
+    pub threshold: Option<u8>,
 }
 
 /// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
@@ -231,20 +236,44 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
+        let mut incidents = crate::incidents::Recorder::load();
+        link.send(Msg::Incidents(incidents.log.clone()));
         while let Ok(mut ask) = rx.recv() {
             while let Ok(next) = rx.try_recv() {
                 ask = next;
             }
             let at = Instant::now();
-            let now = s.monitored(ask.disks, ask.disk_activity, ask.graphics);
-            let list = match ask.top {
-                Some(m) => Some((m, s.top(6, m))),
-                None => {
-                    s.clear_top();
-                    None
-                }
+            let now = s.detailed(ask.disks, ask.disk_activity, ask.graphics, ask.gpu_top, ask.net_top);
+            let watch = ask.threshold.is_some_and(|limit| {
+                let cutoff = f32::from(limit) / 100.;
+                now.cpu >= cutoff || now.mem_used as f32 / now.mem_total.max(1) as f32 >= cutoff
+            });
+            let mut rows = if ask.top.is_some() || watch {
+                s.top(if watch { usize::MAX } else { 5 }, ask.top.unwrap_or(false))
+            } else {
+                s.clear_top();
+                Vec::new()
             };
-            link.send(Msg::Stats(at, now, list));
+            if incidents.observe(at, os::util::now(), ask.threshold, &now, &rows) {
+                link.send(Msg::Incidents(incidents.log.clone()));
+                incidents.save();
+            }
+            let leaders = if watch {
+                use smooth_core::performance::Resource;
+                [Resource::Cpu, Resource::Memory].map(|resource| crate::incidents::leader(resource, &rows))
+            } else {
+                [None, None]
+            };
+            let list = ask.top.map(|m| {
+                // On the initial CPU baseline every delta is zero. Avoid
+                // showing a memory tie-break as a CPU ranking.
+                if !m && rows.iter().all(|p| p.cpu <= 0.) {
+                    rows.clear();
+                }
+                rows.truncate(5);
+                (m, rows)
+            });
+            link.send(Msg::Stats(at, now, list, leaders));
         }
     });
     tx

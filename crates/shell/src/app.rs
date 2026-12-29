@@ -542,7 +542,7 @@ impl App {
             _ => None,
         };
         let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && (self.st.cfg.bar.order.iter().any(measured) || self.monitor_load());
+        let stats = widget.is_some_and(|i| measured(&i)) || bar && (self.st.cfg.bar.order.iter().any(measured) || self.st.cfg.alerts.load_alerts);
         if !bar || !self.monitor_load() {
             self.st.load_alerts.pause();
         }
@@ -620,12 +620,15 @@ impl App {
                 };
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
-                let alerts = bar && self.monitor_load();
+                let alerts = bar && self.st.cfg.alerts.load_alerts;
                 let ask = StatsAsk {
                     disks: widget == Some(Island::Disk) || disk_bar || alerts,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity || alerts,
                     graphics: widget == Some(Island::Gpu) || bar && self.st.cfg.bar.order.contains(&Island::Gpu),
-                    top: match widget {
+                    threshold: alerts.then_some(self.st.cfg.alerts.load_threshold),
+                    gpu_top: widget == Some(Island::Gpu) && self.st.load_window == 0,
+                    net_top: widget == Some(Island::Network) && self.st.load_window == 0,
+                    top: match widget.filter(|_| self.st.load_window == 0) {
                         Some(Island::Memory) => Some(true),
                         Some(Island::Cpu) => Some(false),
                         _ => None,
@@ -1102,18 +1105,18 @@ impl App {
                     self.after(Tick::Cover, 300);
                 }
             }
-            Msg::Stats(at, s, top) => {
+            Msg::Stats(at, s, top, leaders) => {
                 let memory = s.mem_used as f32 / s.mem_total.max(1) as f32;
                 st.history.push(at, s.cpu, memory, s.down as f32, s.up as f32);
                 st.stats = s;
                 if let Some((by_memory, rows)) = top {
                     let island = if by_memory { Island::Memory } else { Island::Cpu };
-                    if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Widget(island)) {
+                    if st.load_window == 0 && self.shown.panel.as_ref().is_some_and(|p| p.what == What::Widget(island)) {
                         st.top = rows;
                     }
                 }
                 self.dirty |= topic::STATS;
-                self.load_alert(at);
+                self.load_alert(at, leaders);
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
@@ -1199,6 +1202,11 @@ impl App {
                 }),
                 Err(e) => self.say("Smooth", crate::workspace::explain(e)),
             },
+            Msg::Incidents(log) => {
+                st.incidents = log;
+                self.dirty |= topic::STATS;
+            }
+            Msg::ArgusHint(page) => self.say("Argus", page.shortcut()),
             Msg::ToolOpened(tool, res) => {
                 if let Err(e) = res {
                     self.say(if tool == os::bridge::Tool::Arke { "Arke" } else { "Argus" }, crate::workspace::explain(e));
@@ -1961,6 +1969,7 @@ impl App {
                 self.screen_time();
             }
             What::Widget(Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network) => {
+                self.st.load_window = 0;
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
@@ -1977,6 +1986,7 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.st.load_window = 0;
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;
@@ -2074,7 +2084,7 @@ impl App {
     fn monitor_load(&self) -> bool {
         self.st.cfg.alerts.load_alerts && self.st.cfg.alerts.in_pill && !self.quiet() && !self.game && self.visible
     }
-    fn load_alert(&mut self, at: Instant) {
+    fn load_alert(&mut self, at: Instant, leaders: [Option<String>; 2]) {
         use smooth_core::performance::Resource;
         if !self.monitor_load() || !self.screens.iter().any(|s| s.side == Side::Here) || at.elapsed() > Duration::from_secs(4) {
             self.st.load_alerts.pause();
@@ -2092,7 +2102,15 @@ impl App {
             Some((Resource::Disk(d.drive?), d.busy))
         });
         if let Some((resource, level)) = st.load_alerts.check(at, st.cfg.alerts.load_threshold, levels.into_iter().chain(disks)) {
-            let toast = Toast::load_alert(resource, level, Instant::now() + Duration::from_secs(st.cfg.alerts.seconds as u64));
+            let mut toast = Toast::load_alert(resource, level, Instant::now() + Duration::from_secs(st.cfg.alerts.seconds as u64));
+            let name = match resource {
+                Resource::Cpu => leaders[0].as_deref(),
+                Resource::Memory => leaders[1].as_deref(),
+                Resource::Disk(_) => None,
+            };
+            if let Some(name) = name {
+                toast.note.body = format!("{name} · {}", toast.note.body);
+            }
             let text = format!("{} {}", toast.note.title, toast.note.body);
             st.toast = Some(toast);
             self.dirty |= topic::NOTES;

@@ -54,6 +54,12 @@ impl App {
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
+                // An alert can refer to the same widget currently showing history.
+                if self.st.load_window != 0 && matches!(w, What::Widget(Island::Cpu | Island::Memory | Island::Disk | Island::Network | Island::Gpu)) {
+                    self.st.load_window = 0;
+                    self.dirty |= topic::STATS | topic::VIEW;
+                    self.later(Tick::Stats, 0);
+                }
                 let from = match &w {
                     What::Windows(_) => Some(at.from),
                     // Keep the original bar anchor when switching tabs, including unpinned metrics.
@@ -349,6 +355,56 @@ impl App {
                 let link = self.link.clone();
                 util::thread("locate file", move || link.send(jobs::Msg::ToolOpened(Tool::Arke, bridge::locate(&tool.path, &tool.sha256, &path))));
             }
+            Act::OpenFolder(path) => {
+                self.expect();
+                self.close(false);
+                let tool = self.st.cfg.search.arke.clone();
+                let link = self.link.clone();
+                util::thread("open folder", move || link.send(jobs::Msg::ToolOpened(Tool::Arke, bridge::open_folder(&tool.path, &tool.sha256, &path))));
+            }
+            Act::ResourceMonitor => {
+                self.expect();
+                self.close(false);
+                util::thread("resource monitor", || {
+                    if let Some(root) = std::env::var_os("SystemRoot") {
+                        let exe = std::path::PathBuf::from(root).join("System32").join("resmon.exe");
+                        if exe.is_absolute() && exe.is_file() {
+                            util::open(&exe.to_string_lossy());
+                        }
+                    }
+                });
+            }
+            Act::ArkeHome => {
+                self.close(false);
+                let tool = self.st.cfg.search.arke.clone();
+                let link = self.link.clone();
+                util::thread("open file manager", move || match bridge::arke_home(&tool.path, &tool.sha256) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        util::run("explorer.exe", "", false);
+                    }
+                    Err(e) => link.send(jobs::Msg::ToolOpened(Tool::Arke, Err(e))),
+                });
+            }
+            Act::LoadWindow(hours) => {
+                if matches!(hours, 0 | 1 | 24) {
+                    self.st.load_window = hours;
+                    self.st.top.clear();
+                    self.dirty |= topic::STATS | topic::VIEW;
+                    self.later(Tick::Stats, 0);
+                }
+            }
+            Act::ArgusPage(page) => {
+                self.expect();
+                self.close(false);
+                let tool = self.st.cfg.search.argus.clone();
+                let link = self.link.clone();
+                util::thread("monitor page", move || match bridge::start_argus(&tool.path, &tool.sha256, Some(page)) {
+                    Ok(true) => link.send(jobs::Msg::ArgusHint(page)),
+                    Ok(false) => {}
+                    Err(e) => link.send(jobs::Msg::ToolOpened(Tool::Argus, Err(e))),
+                });
+            }
             Act::LaunchArgus => {
                 let tool = self.st.cfg.search.argus.clone();
                 let link = self.link.clone();
@@ -357,7 +413,8 @@ impl App {
             Act::SearchArke => self.request_arke(false),
             Act::FileUsage(path) => {
                 self.close(false);
-                util::thread("file usage", move || smooth_platform::file_usage::show(&path));
+                let tool = self.st.cfg.search.argus.clone();
+                util::thread("file usage", move || smooth_platform::file_usage::show_with_argus(&path, tool.configured().then_some(&tool)));
             }
             Act::SearchHere(root) => {
                 if self.st.cfg.search.files && self.panel() == Some(&What::Start) {
@@ -523,7 +580,9 @@ impl App {
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
-                util::thread("open", move || util::reveal(&p));
+                let tool = self.st.cfg.search.arke.clone();
+                let link = self.link.clone();
+                util::thread("show in folder", move || link.send(jobs::Msg::ToolOpened(Tool::Arke, bridge::reveal(&tool.path, &tool.sha256, &p))));
             }
             Act::Copy(t) => {
                 if self.copy(&t) {
@@ -638,6 +697,9 @@ impl App {
         wins::activate(w);
     }
     fn launch(&mut self, id: String, admin: bool) {
+        if !admin && self.st.cfg.search.arke.configured() && id.eq_ignore_ascii_case("Microsoft.Windows.Explorer") {
+            return self.act(Act::ArkeHome, self.keyboard());
+        }
         self.expect();
         self.close(false);
         self.starts(&id);

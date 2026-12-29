@@ -84,7 +84,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path, folder) => {
-            let mut v = vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone()))];
+            let mut v = vec![i(g::WINDOW, tr("Open"), search::open_action(st, path, *folder))];
             v.extend(search::actions(st, path, *folder).into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v
         }

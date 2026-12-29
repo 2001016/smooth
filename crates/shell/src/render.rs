@@ -694,7 +694,16 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         os::stats::Gpu { name: "Integrated Graphics".into(), load: Some(0.21), dedicated_total: GB / 2, dedicated: Some(GB / 8), shared: Some(3 * GB / 2), shared_total: 16 * GB },
         os::stats::Gpu { name: "Discrete Graphics".into(), load: Some(0.63), dedicated_total: 8 * GB, dedicated: Some(5 * GB), shared: Some(GB / 4), shared_total: 16 * GB },
     ];
-    st.stats = os::stats::Stats { gpus, cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
+    st.stats = os::stats::Stats {
+        gpus,
+        cpu: 0.41,
+        mem_used: 27 * GB,
+        mem_total: 32 * GB,
+        disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)],
+        down: 1.4e6,
+        up: 9.2e4,
+        ..Default::default()
+    };
     let now = Instant::now();
     for k in 0..=60 {
         let i = k as f32;

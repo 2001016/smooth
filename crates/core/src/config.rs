@@ -515,6 +515,12 @@ impl Config {
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
         };
+        for root in c.search.workspaces.iter_mut().chain(&mut c.search.project_roots) {
+            if matches!(root.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', b'/' | b'\\', ..]) {
+                *root = root.replace('/', "\\");
+                root.truncate(root.trim_end_matches('\\').len().max(3));
+            }
+        }
         c.repair();
         c
     }

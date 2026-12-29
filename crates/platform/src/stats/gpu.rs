@@ -1,9 +1,19 @@
-//! On-demand, process-agnostic GPU counters. No extra service or vendor library.
+//! Share one on-demand PDH query between adapter and program views.
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::Performance::*;
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GpuProcess {
+    pub exe: String,
+    /// Busiest physical engine for this program across all adapters, 0–1.
+    pub load: f32,
+}
+
+type Engine = (u64, u32, u32);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Gpu {
@@ -21,11 +31,11 @@ pub(super) struct Monitor {
     adapters: Vec<(u64, Gpu)>,
     counters: Option<Counters>,
     created: Option<Instant>,
-    last: Option<Instant>,
+    last: Option<(Instant, u64)>,
 }
 
 impl Monitor {
-    pub(super) fn sample(&mut self) -> Vec<Gpu> {
+    pub(super) fn sample(&mut self, programs: bool) -> (Vec<Gpu>, Option<Vec<GpuProcess>>) {
         if self.created.is_none_or(|t| t.elapsed().as_secs() >= 60) {
             self.adapters = adapters();
             if self.counters.is_none() {
@@ -34,15 +44,26 @@ impl Monitor {
             self.created = Some(Instant::now());
         }
         let mut gpus = self.adapters.clone();
+        let mut top = None;
         if let Some(c) = &self.counters {
+            let before = super::ft(unsafe { GetSystemTimeAsFileTime() });
             if unsafe { PdhCollectQueryData(c.query) } == 0 {
-                let previous = self.last.replace(Instant::now()).is_some_and(|t| t.elapsed() < Duration::from_secs(5));
-                let mut loads: HashMap<(u64, u32, u32), f64> = HashMap::new();
-                if previous {
+                let previous = self.last.replace((Instant::now(), before));
+                let mut loads: HashMap<Engine, f64> = HashMap::new();
+                if let Some((_, start)) = previous.filter(|(at, _)| at.elapsed() < Duration::from_secs(5)) {
+                    let mut rows = Vec::new();
                     for (name, value) in values(c.engine) {
                         if let Some(key) = engine(&name) {
                             *loads.entry(key).or_default() += value;
+                            if programs {
+                                if let Some(pid) = name.strip_prefix("pid_").and_then(|s| s.split('_').next()?.parse().ok()) {
+                                    rows.push((pid, key, value));
+                                }
+                            }
                         }
+                    }
+                    if !rows.is_empty() {
+                        top = rank(rows, start, super::identity);
                     }
                 }
                 let dedicated = memory(c.dedicated);
@@ -56,8 +77,37 @@ impl Monitor {
                 self.last = None;
             }
         }
-        gpus.into_iter().map(|(_, gpu)| gpu).collect()
+        (gpus.into_iter().map(|(_, gpu)| gpu).collect(), top)
     }
+}
+
+fn rank(rows: Vec<(u32, Engine, f64)>, start: u64, mut identify: impl FnMut(u32) -> Option<(String, u64)>) -> Option<Vec<GpuProcess>> {
+    let mut names = HashMap::new();
+    let mut usage = HashMap::<&str, HashMap<Engine, f64>>::new();
+    // Only resolve active PIDs. Don't attribute a PDH delta to a process born during it.
+    for &(pid, _, value) in &rows {
+        if value > 0.0 {
+            names.entry(pid).or_insert_with(|| identify(pid).filter(|(_, created)| *created <= start));
+        }
+    }
+    for (pid, key, value) in rows {
+        if let Some(Some((exe, _))) = names.get(&pid) {
+            *usage.entry(exe).or_default().entry(key).or_default() += value;
+        }
+    }
+    if usage.is_empty() && !names.is_empty() {
+        return None;
+    }
+    let mut output: Vec<_> = usage
+        .into_iter()
+        .map(|(exe, engines)| {
+            let load = (engines.into_values().fold(0.0, f64::max) * 0.01).clamp(0.0, 1.0) as f32;
+            GpuProcess { exe: exe.to_owned(), load }
+        })
+        .collect();
+    output.sort_by(|a, b| b.load.total_cmp(&a.load).then(a.exe.cmp(&b.exe)));
+    output.truncate(5);
+    Some(output)
 }
 fn peak(loads: &HashMap<(u64, u32, u32), f64>, id: u64) -> Option<f32> {
     loads.iter().filter(|((key, _, _), _)| *key == id).map(|(_, v)| (v * 0.01).clamp(0.0, 1.0) as f32).max_by(f32::total_cmp)
@@ -190,11 +240,29 @@ mod tests {
         assert_eq!(peak(&loads, 3), None);
     }
     #[test]
+    fn programs_sum_the_same_engine_but_use_the_busiest_of_distinct_engines() {
+        let rows = vec![(1, (0, 0, 1), 40.), (2, (0, 0, 1), 30.), (2, (0, 0, 2), 60.), (3, (1, 0, 1), 120.), (4, (1, 0, 1), 99.)];
+        let ranked = rank(rows, 50, |pid| match pid {
+            1 | 2 => Some(("editor".to_owned(), 10)),
+            3 => Some(("renderer".to_owned(), 20)),
+            4 => Some(("reused PID".to_owned(), 51)),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(ranked, [GpuProcess { exe: "renderer".into(), load: 1.0 }, GpuProcess { exe: "editor".into(), load: 0.7 }]);
+        assert!(rank(vec![(1, (1, 0, 0), 0.0)], 10, |_| panic!("idle")).unwrap().is_empty());
+        assert!(rank(vec![(1, (1, 0, 0), 1.0)], 10, |_| None).is_none());
+        let many = (1..=10).map(|i| (i, (1, 0, 1), i as f64)).collect();
+        let ranked = rank(many, 100, |pid| Some((pid.to_string(), 50))).unwrap();
+        assert_eq!(ranked.len(), 5);
+        assert_eq!((ranked[0].load, ranked[4].load), (0.10, 0.06));
+    }
+    #[test]
     fn real_adapter_counters_are_optional_and_bounded() {
         let mut monitor = Monitor::default();
-        let _ = monitor.sample();
+        let _ = monitor.sample(false);
         std::thread::sleep(Duration::from_millis(250));
-        let rows = monitor.sample();
+        let (rows, _) = monitor.sample(false);
         eprintln!("adapters={}, utilization={}, memory={}", rows.len(), rows.iter().filter(|g| g.load.is_some()).count(), rows.iter().filter(|g| g.dedicated.is_some()).count());
         assert!(rows.iter().all(|gpu| gpu.load.is_none_or(|v| (0.0..=1.0).contains(&v))));
     }

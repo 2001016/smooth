@@ -5,6 +5,7 @@ mod clips;
 mod drop;
 mod guard;
 mod icons;
+mod incidents;
 mod input;
 mod install;
 mod jobs;

@@ -1,4 +1,5 @@
 //! Everything the interface can show, and everything it can ask for.
+pub use os::bridge::ArgusPage;
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
@@ -221,6 +222,11 @@ pub enum Act {
     LocateArke(String),
     SearchArke,
     LaunchArgus,
+    ArgusPage(ArgusPage),
+    LoadWindow(u8),
+    OpenFolder(String),
+    ArkeHome,
+    ResourceMonitor,
     ResultsPage(bool),
     Session(Session),
     Wifi(bool),
@@ -473,6 +479,8 @@ pub struct State {
     pub stats: os::stats::Stats,
     pub history: smooth_core::performance::History,
     pub load_alerts: smooth_core::performance::LoadAlerts,
+    pub load_window: u8,
+    pub incidents: crate::incidents::Incidents,
     pub top: Vec<os::stats::Process>,
 
     pub notes: Vec<os::notify::Note>,
@@ -570,6 +578,8 @@ impl State {
             stats: Default::default(),
             history: Default::default(),
             load_alerts: Default::default(),
+            load_window: 0,
+            incidents: Default::default(),
             top: vec![],
             notes: vec![],
             notes_denied: false,
