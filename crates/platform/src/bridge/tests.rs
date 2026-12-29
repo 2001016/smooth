@@ -109,3 +109,16 @@ fn accepts_only_existing_matches_inside_the_selected_tree() {
     assert!(found.more);
     assert_eq!(found.hits, vec![Hit { name: "成本 表.XLSM".into(), path: file.to_string_lossy().into(), folder: false }]);
 }
+
+#[test]
+fn background_work_stops_before_launch_for_invalid_or_cancelled_searches() {
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let root = Fixture::new("supplement");
+    let roots = vec![root.0.to_str().unwrap().to_string()];
+    let search = |q: &str| search_folders("", "", &roots, q, Kind::All, false, &stop);
+    assert_eq!(search("预算"), Err(Error::Unavailable));
+    stop.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(search("预算"), Err(Error::Unconfigured));
+    assert_eq!(search("content:secret"), Err(Error::UnsupportedQuery));
+    assert_eq!(search_folders("", "", &[r"\\other\root".into()], "预算", Kind::All, false, &stop), Err(Error::InvalidPath));
+}

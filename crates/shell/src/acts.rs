@@ -337,7 +337,12 @@ impl App {
                 });
             }
             Act::UnbindTool(tool) => {
-                self.set(|c| *workspace::binding(&mut c.search, tool) = Default::default());
+                self.set(|c| {
+                    *workspace::binding(&mut c.search, tool) = Default::default();
+                    if tool == Tool::Arke {
+                        c.search.auto_arke = false;
+                    }
+                });
             }
             Act::LocateArke(path) => {
                 let tool = self.st.cfg.search.arke.clone();
@@ -349,22 +354,7 @@ impl App {
                 let link = self.link.clone();
                 util::thread("open monitor", move || link.send(jobs::Msg::ToolOpened(Tool::Argus, bridge::launch_argus(&tool.path, &tool.sha256))));
             }
-            Act::SearchArke => {
-                let Some(root) = self.st.within.last().map(|p| p.root.clone()) else { return };
-                let tool = self.st.cfg.search.arke.clone();
-                let q = self.st.draft(Field::Search).trim().to_owned();
-                if self.st.workspace.pending || !self.st.cfg.search.files || self.st.workspace.group.id() != 0 || !tool.configured() {
-                    return;
-                }
-                self.st.workspace.cancel();
-                self.st.workspace.pending = true;
-                let (link, kind, generation) = (self.link.clone(), self.st.file_kind, self.st.workspace.generation);
-                self.dirty |= topic::SEARCH;
-                util::thread("one project search", move || {
-                    let result = bridge::search(&tool.path, &tool.sha256, &root, &q, kind);
-                    link.send(jobs::Msg::ArkeHits(generation, result));
-                });
-            }
+            Act::SearchArke => self.request_arke(false),
             Act::FileUsage(path) => {
                 self.close(false);
                 util::thread("file usage", move || smooth_platform::file_usage::show(&path));
@@ -405,7 +395,7 @@ impl App {
             }
             Act::Scope(scope) => {
                 let files_before = crate::search::needs_files(&self.st);
-                let filtered = self.st.file_kind != FileKind::All;
+                let filtered = self.st.file_kind != FileKind::All || (self.st.cfg.search.auto_arke && self.st.scope != scope);
                 self.st.file_kind = FileKind::All;
                 self.st.scope = scope;
                 if filtered || crate::search::needs_files(&self.st) != files_before {

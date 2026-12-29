@@ -1,6 +1,5 @@
-//! Optional, one-shot integrations. Called on workers only after an explicit
-//! user action. Pin a local executable, then recheck it on every invocation.
-//! No shell, downloads, polling, generic command endpoint or path logging.
+//! Local integrations run only on workers. File searches can also follow a
+//! settled query when explicitly enabled. No shell, downloads or query logs.
 use crate::files::local::{Kind, Query};
 use crate::files::Hit;
 use serde_json::{json, Value};
@@ -45,6 +44,7 @@ const MAX_EXE: u64 = 96 * 1024 * 1024;
 const MAX_REPLY: usize = 512 * 1024;
 const LIMIT: usize = 128;
 static ARKE: Mutex<()> = Mutex::new(());
+static LOCATE: Mutex<()> = Mutex::new(());
 static ARGUS: Mutex<()> = Mutex::new(());
 
 fn ordinary(part: &str) -> bool {
@@ -131,6 +131,10 @@ fn verified(tool: Tool, exe: &str, sha256: &str) -> Result<(Command, File), Erro
     if !actual.eq_ignore_ascii_case(sha256) {
         return Err(Error::Changed);
     }
+    Ok((local_command(exe)?, guard))
+}
+
+fn local_command(exe: &str) -> Result<Command, Error> {
     let mut cmd = Command::new(exe);
     cmd.current_dir(Path::new(exe).parent().ok_or(Error::InvalidPath)?).creation_flags(CREATE_NO_WINDOW.0);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -168,7 +172,7 @@ fn verified(tool: Tool, exe: &str, sha256: &str) -> Result<(Command, File), Erro
     if let Ok(win) = std::env::var("SystemRoot") {
         cmd.env("PATH", format!(r"{win}\System32;{win}"));
     }
-    Ok((cmd, guard))
+    Ok(cmd)
 }
 
 /// No arguments. Let Argus manage its own single-instance behavior.
@@ -184,7 +188,7 @@ pub fn launch_argus(exe: &str, sha256: &str) -> Result<(), Error> {
     }
 }
 
-fn check_window(exe: &str, required: bool) -> Result<(), Error> {
+fn check_window(exe: &str) -> Result<(), Error> {
     match unsafe { FindWindowW(w!("ArkeWindow"), None) } {
         Ok(hwnd) => {
             let owner = crate::util::process_path(crate::wins::pid(hwnd)).ok_or(Error::Unavailable)?;
@@ -193,16 +197,15 @@ fn check_window(exe: &str, required: bool) -> Result<(), Error> {
             }
             Ok(())
         }
-        Err(_) if required => Err(Error::Unavailable),
         Err(_) => Ok(()),
     }
 }
 
 /// Arke v1 only confirms acceptance, not that selection has completed.
 pub fn locate(exe: &str, sha256: &str, path: &str) -> Result<(), Error> {
-    let _lock = ARKE.try_lock().map_err(|_| Error::Busy)?;
+    let _lock = LOCATE.try_lock().map_err(|_| Error::Busy)?;
     let (cmd, _guard) = verified(Tool::Arke, exe, sha256)?;
-    check_window(exe, false)?;
+    check_window(exe)?;
     check_path(path, false)?;
     let request = json!({"v":1, "cmd":"open", "path":path, "new_tab":true});
     let reply = request_api(cmd, request, Duration::from_secs(25))?;
@@ -212,12 +215,17 @@ pub fn locate(exe: &str, sha256: &str, path: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Do not forward command syntax, paths, URLs or content expressions to another program.
+pub fn plain_name(plain: &str) -> bool {
+    plain.len() <= 512 && plain.chars().any(char::is_alphanumeric) && plain.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, ' ' | '.' | '-' | '_'))
+}
+
 fn search_request(root: &str, query: &str, kind: Kind) -> Result<Value, Error> {
     if !local(root) || Query::project("", root, kind).empty() {
         return Err(Error::InvalidPath);
     }
     let plain = query.trim();
-    if plain.len() > 512 || !plain.chars().any(char::is_alphanumeric) || !plain.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, ' ' | '.' | '-' | '_')) {
+    if !plain_name(plain) {
         return Err(Error::UnsupportedQuery);
     }
     let mut name = plain.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -242,12 +250,140 @@ pub fn search(exe: &str, sha256: &str, root: &str, query: &str, kind: Kind) -> R
     let _lock = ARKE.try_lock().map_err(|_| Error::Busy)?;
     let request = search_request(root, query, kind)?;
     let (cmd, _guard) = verified(Tool::Arke, exe, sha256)?;
-    check_window(exe, true)?;
+    check_window(exe)?;
+    if !resident(exe)? {
+        return Err(Error::Unavailable);
+    }
     if !check_path(root, true)? {
         return Err(Error::InvalidPath);
     }
     let reply = request_api(cmd, request, Duration::from_secs(6))?;
     validate_hits(&reply, root, query, kind)
+}
+
+/// A portable Arke can serve requests without a window. Check the executable
+/// in our own logon session before sending a name through its versioned CLI.
+/// Only read paths for processes called arke.exe. No data from their windows.
+fn resident(exe: &str) -> Result<bool, Error> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::{Diagnostics::ToolHelp::*, RemoteDesktop::ProcessIdToSessionId};
+    // SAFETY: the snapshot handle lives through enumeration, the entry and
+    // session IDs are writable, and the single handle is closed before return.
+    unsafe {
+        let mut ours = 0;
+        ProcessIdToSessionId(std::process::id(), &mut ours).map_err(|_| Error::Unavailable)?;
+        let list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(|_| Error::Unavailable)?;
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut next = Process32FirstW(list, &mut entry);
+        let mut found = Ok(false);
+        while next.is_ok() {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let mut session = 0;
+            if len == 8 && String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case("arke.exe") && ProcessIdToSessionId(entry.th32ProcessID, &mut session).is_ok() && session == ours {
+                if !crate::util::process_path(entry.th32ProcessID).is_some_and(|path| path.eq_ignore_ascii_case(exe)) {
+                    found = Err(Error::Changed);
+                    break;
+                }
+                found = Ok(true);
+            }
+            next = Process32NextW(list, &mut entry);
+        }
+        let _ = CloseHandle(list);
+        found
+    }
+}
+
+/// The worker owns one query, not one thread per directory. The guard keeps
+/// the pinned executable read-only for the batch. Cancellation stops further
+/// requests without terminating a resident the user might now be using.
+pub fn search_folders(exe: &str, sha256: &str, roots: &[String], query: &str, kind: Kind, files_only: bool, cancelled: &std::sync::atomic::AtomicBool) -> Result<Search, Error> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _lock = ARKE.try_lock().map_err(|_| Error::Busy)?;
+    let mut batch = Search { hits: Vec::new(), more: false };
+    let mut folders = Vec::new();
+    for root in roots {
+        if cancelled.load(Relaxed) {
+            return Err(Error::Unavailable);
+        }
+        match search_request(root, query, kind) {
+            Ok(mut req) if check_path(root, true) == Ok(true) => {
+                // Filter before the external limit so directories cannot crowd out files.
+                if files_only && kind == Kind::All {
+                    req["kind"] = "file".into();
+                }
+                folders.push((root, req));
+            }
+            Err(Error::UnsupportedQuery) => return Err(Error::UnsupportedQuery),
+            _ => batch.more = true,
+        }
+    }
+    if folders.is_empty() {
+        return Err(Error::InvalidPath);
+    }
+    let (mut start, _guard) = verified(Tool::Arke, exe, sha256)?;
+    if cancelled.load(Relaxed) {
+        return Err(Error::Unavailable);
+    }
+    check_window(exe)?;
+    let mut child = if resident(exe)? { None } else { Some(start.arg("--background").spawn().map_err(|_| Error::Unavailable)?) };
+    let start = Instant::now();
+    let mut successful = false;
+    let mut seen = HashSet::new();
+    for (root, req) in folders {
+        if start.elapsed() >= Duration::from_secs(5) || batch.hits.len() >= LIMIT {
+            batch.more = true;
+            break;
+        }
+        let reply = loop {
+            if cancelled.load(Relaxed) {
+                return Err(Error::Unavailable);
+            }
+            if let Some(p) = child.as_mut() {
+                if p.try_wait().map_err(|_| Error::Unavailable)?.is_some() {
+                    if !resident(exe)? {
+                        return Err(Error::Unavailable);
+                    }
+                } else if !crate::util::process_path(p.id()).is_some_and(|s| s.eq_ignore_ascii_case(exe)) {
+                    return Err(Error::Changed);
+                }
+            }
+            if check_path(root, true) != Ok(true) {
+                break Err(Error::InvalidPath);
+            }
+            let result = request_api(local_command(exe)?, req.clone(), Duration::from_secs(4));
+            // Another query may have started the resident and then been
+            // cancelled before its pipe became ready. Retry that handoff too.
+            if matches!(result, Err(Error::Unavailable)) && !successful && start.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            break result.and_then(|reply| validate_hits(&reply, root, query, kind));
+        };
+        child = None;
+        match reply {
+            Ok(result) => {
+                successful = true;
+                batch.more |= result.more;
+                for h in result.hits {
+                    if (files_only && h.folder) || !seen.insert(h.path.to_lowercase()) {
+                        continue;
+                    }
+                    if batch.hits.len() == LIMIT {
+                        batch.more = true;
+                        break;
+                    }
+                    batch.hits.push(h);
+                }
+            }
+            Err(e) if !successful && e != Error::InvalidPath => return Err(e),
+            Err(_) => batch.more = true,
+        }
+    }
+    if successful {
+        Ok(batch)
+    } else {
+        Err(Error::Unavailable)
+    }
 }
 
 /// Treat every response as untrusted. Match the folder by path components

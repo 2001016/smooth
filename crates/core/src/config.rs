@@ -277,6 +277,8 @@ pub struct SearchCfg {
     pub workspaces: Vec<String>,
     pub grouped_files: Vec<(String, u8)>,
     pub arke: LocalTool,
+    /// Only explicit opt-in may send file name searches to Arke in the background.
+    pub auto_arke: bool,
     pub argus: LocalTool,
     pub engine: Engine,
     /// Optional local roots whose subfolders are searchable outside the Windows index.
@@ -424,6 +426,7 @@ impl Default for SearchCfg {
     fn default() -> Self {
         Self {
             arke: Default::default(),
+            auto_arke: false,
             argus: Default::default(),
             workspaces: vec![],
             grouped_files: vec![],
@@ -659,6 +662,23 @@ mod tests {
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn automatic_arke_search_requires_explicit_opt_in_and_round_trips() {
+        assert!(!Config::default().search.auto_arke);
+        let legacy = format!("[search.arke]\npath='C:\\Tools\\arke.exe'\nsha256='{}'", "a".repeat(64));
+        let mut cfg = Config::parse(&legacy);
+        assert!(cfg.search.arke.configured());
+        assert!(!cfg.search.auto_arke);
+        for enabled in [true, false] {
+            cfg.search.auto_arke = enabled;
+            cfg.restrict_to_local();
+            let saved = toml::to_string_pretty(&cfg).unwrap();
+            let parsed = Config::parse(&saved);
+            assert!(parsed.search.arke.configured());
+            assert_eq!(parsed.search.auto_arke, enabled);
+        }
     }
 
     #[test]

@@ -352,6 +352,10 @@ fn rows(l: &mut List, p: Page) {
                 l.button(name, if b.configured() { &b.path } else { desc }, tr("Choose"), Act::BindTool(tool));
                 if b.configured() {
                     l.button("SHA-256", &b.sha256, tr("Remove"), Act::UnbindTool(tool));
+                    if tool == Tool::Arke {
+                        l.toggle(tr("Search automatically with Arke"), "", cfg.search.auto_arke, |c| c.search.auto_arke ^= true);
+                        l.note(tr("After a short pause, Arke searches file names in configured projects, pinned workspaces or the current folder in the background. It may start without a window."));
+                    }
                 }
             }
             l.section(tr("Start"));

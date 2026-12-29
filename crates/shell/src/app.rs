@@ -68,6 +68,7 @@ pub enum Tick {
     Switcher,
     Apps,
     Files,
+    ArkeSearch,
     Towns,
     Rescan,
     Weather,
@@ -699,6 +700,15 @@ impl App {
                     }
                 }
             }
+            Tick::ArkeSearch => {
+                // Preedit is not a committed filename. The next commit schedules
+                // its own timer; a cancelled composition can resume the old text.
+                if self.st.drafts.get(&Field::Search).is_some_and(|draft| draft.preedit.is_some()) {
+                    self.later(Tick::ArkeSearch, crate::workspace::DELAY_MS);
+                } else {
+                    self.request_arke(true);
+                }
+            }
             Tick::Towns => {
                 let q = self.st.draft(Field::Town).trim().to_string();
                 if q.chars().count() >= 2 {
@@ -1181,7 +1191,12 @@ impl App {
                 }
             }
             Msg::ToolBound(tool, res) => match res {
-                Ok(binding) => self.set(|c| *crate::workspace::binding(&mut c.search, tool) = binding),
+                Ok(binding) => self.set(|c| {
+                    if tool == os::bridge::Tool::Arke && binding != c.search.arke {
+                        c.search.auto_arke = false;
+                    }
+                    *crate::workspace::binding(&mut c.search, tool) = binding;
+                }),
                 Err(e) => self.say("Smooth", crate::workspace::explain(e)),
             },
             Msg::ToolOpened(tool, res) => {
@@ -1194,6 +1209,7 @@ impl App {
                     self.refresh_search();
                     self.dirty |= topic::SEARCH;
                 }
+                self.dispatch_arke();
             }
             Msg::Files(batch) => {
                 if st.cfg.search.files && self.to.files.accepts(&batch.query) && st.draft(Field::Search).trim() == &*batch.query {
@@ -1475,6 +1491,7 @@ impl App {
     pub fn cancel_files(&mut self) {
         self.st.workspace.cancel();
         self.cancel(Tick::Files);
+        self.cancel(Tick::ArkeSearch);
         self.to.files.clear();
         self.st.file_pending = false;
     }
@@ -1491,7 +1508,41 @@ impl App {
         self.st.indexed.clear();
         if crate::search::needs_files(&self.st) && self.panel() == Some(&What::Start) {
             self.st.file_pending = true;
+            if crate::workspace::Lookup::plan(&self.st, true).is_some() {
+                self.st.workspace.scheduled = true;
+                self.later(Tick::ArkeSearch, crate::workspace::DELAY_MS);
+            }
             self.later(Tick::Files, if self.st.cfg.search.keeps_file_index() { 32 } else { 90 });
+        }
+    }
+
+    pub fn request_arke(&mut self, automatic: bool) {
+        self.cancel(Tick::ArkeSearch);
+        self.st.workspace.scheduled = false;
+        if self.panel() != Some(&What::Start) || self.st.workspace.pending {
+            return;
+        }
+        let Some(request) = crate::workspace::Lookup::plan(&self.st, automatic) else { return };
+        self.st.workspace.enqueue(request);
+        self.dirty |= topic::SEARCH;
+        self.dispatch_arke();
+    }
+
+    fn dispatch_arke(&mut self) {
+        if self.panel() != Some(&What::Start) {
+            return;
+        }
+        let Some((generation, request, stop)) = self.st.workspace.next_lookup() else { return };
+        let link = self.link.clone();
+        if std::thread::Builder::new()
+            .name("file name lookup".into())
+            .spawn(move || {
+                link.send(Msg::ArkeHits(generation, request.run(&stop)));
+            })
+            .is_err()
+        {
+            self.st.workspace.finish(generation, Err(os::bridge::Error::Failed));
+            self.dirty |= topic::SEARCH;
         }
     }
 
@@ -1526,8 +1577,11 @@ impl App {
         let next = crate::search::results(&self.st, &q);
         // Preserve a selection while the second batch of indexed files arrives.
         let selected = self.st.selected;
-        self.st.selected =
-            if selected == 0 { 0 } else { self.st.results.get(selected).and_then(|old| next.iter().position(|h| h.title == old.title && h.icon == old.icon && h.sub == old.sub)).unwrap_or(0) };
+        self.st.selected = if selected == 0 && (self.st.within.is_empty() || self.st.workspace.extra.is_empty()) {
+            0
+        } else {
+            self.st.results.get(selected).and_then(|old| next.iter().position(|h| h.title == old.title && h.icon == old.icon && h.sub == old.sub)).unwrap_or(0)
+        };
         self.st.results = next;
     }
 
@@ -2552,8 +2606,8 @@ impl App {
             self.st.towns.clear();
             self.later(Tick::Weather, 0);
         }
-        if was.search.arke != now.search.arke {
-            self.st.workspace.cancel();
+        if was.search.arke != now.search.arke || was.search.auto_arke != now.search.auto_arke || was.search.workspaces != now.search.workspaces {
+            self.schedule_files();
             self.refresh_search();
             self.dirty |= topic::SEARCH;
         }

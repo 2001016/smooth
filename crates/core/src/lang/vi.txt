@@ -633,3 +633,7 @@ Search this folder only = Chỉ tìm trong thư mục này
 Waiting for Arke… = Đang đợi Arke…
 Choose arke.exe for folder searches and file location. = Chọn arke.exe để tìm trong thư mục và định vị tệp.
 Choose argus.exe for a shortcut on the taskbar menu. = Chọn argus.exe để thêm lối tắt vào menu thanh tác vụ.
+Search automatically with Arke = Tự động tìm kiếm bằng Arke
+After a short pause, Arke searches file names in configured projects, pinned workspaces or the current folder in the background. It may start without a window. = Khi bạn tạm dừng nhập, Arke sẽ tìm tên tệp trong nền ở các dự án đã thiết lập, không gian làm việc đã ghim hoặc thư mục hiện tại. Arke có thể khởi động mà không mở cửa sổ.
+Arke · searching… = Arke · Đang tìm kiếm…
+Arke unavailable · local results = Arke không khả dụng · Kết quả cục bộ

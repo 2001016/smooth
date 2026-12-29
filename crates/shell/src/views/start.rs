@@ -288,14 +288,15 @@ fn results(ui: &mut Ui, mut a: Rect) {
     }
     a.cut_bottom(12.0);
     let pending = tr("Searching files…");
-    if let Some(note) = st.workspace.notice {
-        ui.right(note, foot, 11.5, 400, c.dim);
+    let note = if st.workspace.pending { Some(tr("Arke · searching…")) } else { st.workspace.notice };
+    if let Some(text) = note {
+        ui.right(text, foot, 11.5, 400, c.dim);
     }
     if st.results.is_empty() {
-        ui.empty(a, g::SEARCH, if st.file_pending { pending } else { tr("Nothing found") }, st.draft(Field::Search));
+        ui.empty(a, g::SEARCH, if st.file_pending || st.workspace.pending || st.workspace.scheduled { pending } else { tr("Nothing found") }, st.draft(Field::Search));
         return;
     }
-    if st.workspace.notice.is_none() && st.file_pending && foot.w > ui.p.measure(pending, 11.5, 400) + 10.0 {
+    if note.is_none() && st.file_pending && foot.w > ui.p.measure(pending, 11.5, 400) + 10.0 {
         ui.right(pending, foot, 11.5, 400, c.dim);
     }
     let mut side = a.cut_right(a.w * 0.4);

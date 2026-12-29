@@ -271,6 +271,13 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             let score = local.score(f).unwrap_or(100);
             add(f, score);
         }
+        // Use the same ranking, path de-duplication and type restrictions
+        // regardless of whether local results or the external reply arrived first.
+        for f in &st.workspace.extra {
+            if let Some(score) = local.score(f) {
+                add(f, score);
+            }
+        }
     }
     v.retain(|h| match st.scope {
         Scope::All => true,

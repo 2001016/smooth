@@ -632,3 +632,7 @@ Search this folder only = 仅搜索当前目录
 Waiting for Arke… = 正在等待 Arke…
 Choose arke.exe for folder searches and file location. = 选择 arke.exe 后可定位文件和搜索项目目录。
 Choose argus.exe for a shortcut on the taskbar menu. = 选择 argus.exe 后可从任务栏右键菜单打开。
+Search automatically with Arke = 自动使用 Arke 搜索
+After a short pause, Arke searches file names in configured projects, pinned workspaces or the current folder in the background. It may start without a window. = 停止输入片刻后，Arke 会在后台搜索已配置项目、固定工作区或当前文件夹中的文件名。必要时会启动 Arke，不显示窗口。
+Arke · searching… = Arke · 搜索中…
+Arke unavailable · local results = Arke 不可用 · 显示本地结果

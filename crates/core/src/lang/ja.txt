@@ -632,3 +632,7 @@ Search this folder only = このフォルダーのみ検索
 Waiting for Arke… = Arke の応答を待っています…
 Choose arke.exe for folder searches and file location. = フォルダーの検索とファイルの場所の表示に使う arke.exe を選択します。
 Choose argus.exe for a shortcut on the taskbar menu. = タスクバーメニューにショートカットを追加するには argus.exe を選択します。
+Search automatically with Arke = Arke で自動検索
+After a short pause, Arke searches file names in configured projects, pinned workspaces or the current folder in the background. It may start without a window. = 入力が少し途切れると、設定したプロジェクト、ピン留めしたワークスペース、または現在のフォルダー内のファイル名を Arke がバックグラウンドで検索します。ウィンドウを表示せずに起動することがあります。
+Arke · searching… = Arke · 検索中…
+Arke unavailable · local results = Arke は利用できません · ローカルの検索結果

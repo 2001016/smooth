@@ -632,3 +632,7 @@ Search this folder only = Yalnızca bu klasörde ara
 Waiting for Arke… = Arke bekleniyor…
 Choose arke.exe for folder searches and file location. = Klasörlerde arama yapmak ve dosyaları bulmak için arke.exe'yi seçin.
 Choose argus.exe for a shortcut on the taskbar menu. = Görev çubuğu menüsüne kısayol eklemek için argus.exe'yi seçin.
+Search automatically with Arke = Arke ile otomatik ara
+After a short pause, Arke searches file names in configured projects, pinned workspaces or the current folder in the background. It may start without a window. = Yazmaya kısa bir ara verdiğinizde Arke, yapılandırılmış projelerdeki, sabitlenmiş çalışma alanlarındaki veya geçerli klasördeki dosya adlarını arka planda arar. Arke pencere açmadan başlayabilir.
+Arke · searching… = Arke · Aranıyor…
+Arke unavailable · local results = Arke kullanılamıyor · Yerel sonuçlar

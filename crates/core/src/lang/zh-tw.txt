@@ -632,3 +632,7 @@ Search this folder only = 僅搜尋此資料夾
 Waiting for Arke… = 正在等候 Arke…
 Choose arke.exe for folder searches and file location. = 選擇 arke.exe 以搜尋資料夾及定位檔案。
 Choose argus.exe for a shortcut on the taskbar menu. = 選擇 argus.exe 以在工作列選單新增捷徑。
+Search automatically with Arke = 自動使用 Arke 搜尋
+After a short pause, Arke searches file names in configured projects, pinned workspaces or the current folder in the background. It may start without a window. = 停止輸入片刻後，Arke 會在背景搜尋已設定的專案、已釘選的工作區或目前資料夾中的檔名。必要時會啟動 Arke，不顯示視窗。
+Arke · searching… = Arke · 搜尋中…
+Arke unavailable · local results = 無法使用 Arke · 顯示本機結果
