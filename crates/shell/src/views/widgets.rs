@@ -2,9 +2,11 @@
 use super::bar::*;
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::color::Color;
 use smooth_core::config::{Count, Island, Seat};
 use smooth_core::date::{Date, DAY};
 use smooth_core::i18n::{capital, plural, span, tr, weekday, weekday_short};
+use smooth_core::performance::{Metric, WINDOW};
 use smooth_core::usage::{seats, Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform::media::{Button, Cmd, Player};
@@ -12,6 +14,7 @@ use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
+const METRIC_HEADER: f32 = 42.0;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
@@ -27,8 +30,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
-            Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
+            Island::Memory | Island::Cpu => (352.0, (PAD * 2.0 + METRIC_HEADER + 136.0 + 34.0 + TOP as f32 * 38.0).min(max)),
+            Island::Network => (352.0, PAD * 2.0 + METRIC_HEADER + 150.0 + 84.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
@@ -52,6 +55,23 @@ fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     ui.text(s, h, 15.0, 600, ui.c.text);
 }
 
+/// The three views stay reachable even when the bar only shows one metric.
+fn metric_tabs(ui: &mut Ui, area: &mut Rect, current: Island) {
+    let mut row = area.cut_top(METRIC_HEADER).cut_top(30.0);
+    let items = [(Island::Cpu, "CPU"), (Island::Memory, tr("Memory")), (Island::Network, tr("Network"))];
+    let width = (row.w - 8.0) / 3.0;
+    let middle = (ui.p.measure(items[1].1, 13.0, 600) + 24.0).min(132.0).max(width);
+    let side = (row.w - 8.0 - middle) / 2.0;
+    for (w, (metric, title)) in [side, middle, side].into_iter().zip(items) {
+        let r = row.cut_left(w);
+        row.cut_left(4.0);
+        let on = metric == current;
+        let kind = if on { Kind::Primary } else { Kind::Quiet };
+        let action = if on { Act::None } else { Act::Open(What::Widget(metric)) };
+        ui.button(r, None, title, kind, action).role = Role::Radio(on);
+    }
+}
+
 pub fn draw(ui: &mut Ui, w: &What) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
@@ -68,47 +88,18 @@ pub fn draw(ui: &mut Ui, w: &What) {
         _ => return,
     };
     match i {
-        Island::Memory => {
-            let s = &st.stats;
-            let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
-            title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
-            big(ui, &mut a, v, tr("in use"));
-            top(ui, a, true);
-        }
-        Island::Cpu => {
-            title(ui, &mut a, tr("Processor"), "");
-            let mut r = a.cut_top(80.0);
+        Island::Memory | Island::Cpu => {
+            let memory = i == Island::Memory;
+            let metric = if memory { Metric::Memory } else { Metric::Cpu };
+            metric_tabs(ui, &mut a, i);
+            let h = (a.h - 34.0 - TOP as f32 * 32.0 - 12.0).clamp(96.0, 124.0);
+            load_chart(ui, a.cut_top(h), metric);
             a.cut_top(12.0);
-            ui.card(r);
-            r = r.inset(14.0, 12.0);
-            ui.text(&percent(st.stats.cpu), r.cut_left(86.0), 26.0, 600, c.text);
-            let mut h: Vec<f32> = st.cpu.iter().copied().collect();
-            while h.len() < 60 {
-                h.insert(0, 0.0);
-            }
-            ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
-            top(ui, a, false);
+            top(ui, a, memory);
         }
         Island::Network => {
-            title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
-            let r = a.cut_top(138.0);
-            a.cut_top(12.0);
-            ui.card(r);
-            let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
-            for (k, col) in [(0, c.accent), (1, c.good)] {
-                let mut h: Vec<f32> = st.traffic.iter().map(|t| if k == 0 { t.0 } else { t.1 } / peak).collect();
-                while h.len() < 60 {
-                    h.insert(0, 0.0);
-                }
-                ui.p.chart(r.inset(12.0, 16.0), &h, 2.0, col, k == 0);
-            }
-            ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
-            for (r, (l, v, col)) in a.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
-                ui.card(r);
-                ui.p.circle(r.x + 17.0, r.y + 21.0, 4.0, col);
-                ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
-                ui.text(&speed(v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
-            }
+            metric_tabs(ui, &mut a, i);
+            network_chart(ui, a);
         }
         Island::Disk => {
             title(ui, &mut a, tr("Disks"), "");
@@ -161,17 +152,89 @@ pub fn draw(ui: &mut Ui, w: &What) {
     }
 }
 
-fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
+/// All three panels use a fixed time scale, including while the first samples arrive.
+fn grid(ui: &Ui, mut r: Rect) -> Rect {
+    let labels = r.cut_bottom(16.0);
+    let ago = |n| format!("−{}", span(n));
+    ui.text(&ago(WINDOW as i64), labels, 11.0, 400, ui.c.dim);
+    ui.center(&ago((WINDOW / 2) as i64), labels, 11.0, 400, ui.c.dim);
+    ui.right(tr("now"), labels, 11.0, 400, ui.c.dim);
+    r.cut_bottom(6.0);
+    for f in [0.0, 0.5, 1.0] {
+        ui.p.fill(rect(r.x, r.y + r.h * f, r.w, 1.0), 0.0, ui.c.track);
+    }
+    for f in [0.25, 0.5, 0.75] {
+        ui.p.fill(rect(r.x + r.w * f, r.y, 1.0, r.h), 0.0, ui.c.text.alpha(0.055));
+    }
+    r
+}
+
+fn trace(ui: &Ui, r: Rect, points: &[(f32, f32)], color: Color, fill: bool) {
+    ui.p.timed_chart(r, points, 1.8, color, fill);
+    if let Some(&(x, y)) = points.last() {
+        ui.p.circle(r.x + r.w * x, r.bottom() - y * r.h, 2.6, color);
+    }
+}
+
+fn peak(points: &[(f32, f32)]) -> f32 {
+    points.iter().map(|p| p.1).fold(0.0, f32::max)
+}
+
+fn load_chart(ui: &Ui, r: Rect, metric: Metric) {
     let c = ui.c;
-    let r = a.cut_top(80.0);
-    a.cut_top(12.0);
     ui.card(r);
-    let mut q = r.inset(16.0, 0.0);
-    let ring = q.cut_left(56.0);
-    ui.p.ring(ring.cx(), ring.cy(), 24.0, 6.0, v, load_color(&c, v), c.track);
-    q.cut_left(16.0);
-    ui.text(&percent(v), rect(q.x, q.cy() - 25.0, q.w, 32.0), 26.0, 600, c.text);
-    ui.text(what, rect(q.x, q.cy() + 7.0, q.w, 18.0), 12.5, 400, c.dim);
+    let mut q = r.inset(14.0, 8.0);
+    let mut header = q.cut_top(32.0);
+    q.cut_top(6.0);
+    let graph = grid(ui, q);
+    let points = ui.st.history.series(metric);
+    let Some(&(_, now)) = points.last() else {
+        ui.text("—", header, 22.0, 600, c.dim);
+        return;
+    };
+    let col = load_color(&c, now);
+    let ring = header.cut_left(26.0);
+    ui.p.ring(ring.cx(), ring.cy(), 10.0, 3.5, now, col, c.track);
+    header.cut_left(8.0);
+    ui.text(&percent(now), header.cut_left(88.0), 22.0, 600, c.text);
+    ui.right(&tr("Peak {}").replace("{}", &percent(peak(&points))), header, 12.5, 500, c.dim);
+    trace(ui, graph, &points, col, true);
+}
+
+fn network_chart(ui: &Ui, mut a: Rect) {
+    let c = ui.c;
+    let card = a.cut_top(138.0);
+    a.cut_top(12.0);
+    ui.card(card);
+    let mut q = card.inset(14.0, 8.0);
+    let mut ceiling = q.cut_top(17.0);
+    let name = if ui.st.net.name.is_empty() { tr("Not connected") } else { &ui.st.net.name };
+    ui.text(name, ceiling.cut_left(184.0), 11.5, 500, c.dim);
+    q.cut_top(5.0);
+    let graph = grid(ui, q);
+    let rates = [ui.st.history.series(Metric::Down), ui.st.history.series(Metric::Up)];
+    let scale = peak(&rates[0]).max(peak(&rates[1])).max(64.0 * 1024.0);
+    ui.right(&speed(scale as f64), ceiling, 11.0, 400, c.dim);
+    for (i, (r, mut points)) in a.columns(2, 10.0).into_iter().zip(rates).enumerate() {
+        let (label, col) = if i == 0 { (tr("Download"), c.accent) } else { (tr("Upload"), c.good) };
+        ui.card(r);
+        let mut q = r.inset(12.0, 9.0);
+        let mut row = q.cut_top(18.0);
+        ui.p.circle(row.x + 4.0, row.cy(), 3.5, col);
+        row.cut_left(14.0);
+        ui.text(label, row, 12.0, 400, c.dim);
+        let current = q.cut_top(27.0);
+        if let Some(&(_, now)) = points.last() {
+            ui.text(&speed(now as f64), current, 16.0, 600, c.text);
+            ui.text(&tr("Peak {}").replace("{}", &speed(peak(&points) as f64)), q, 11.5, 400, c.dim);
+            for (_, y) in &mut points {
+                *y /= scale;
+            }
+            trace(ui, graph, &points, col, i == 0);
+        } else {
+            ui.text("—", current, 16.0, 600, c.dim);
+        }
+    }
 }
 
 /// Small loads with a digit after the point, or everything would be 0%.
@@ -182,10 +245,17 @@ fn share(v: f32) -> String {
 }
 fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     let (st, c) = (ui.st, ui.c);
-    ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
+    let mut label = a.cut_top(28.0);
+    if memory {
+        let size = format!("{} / {}", bytes(st.stats.mem_used), bytes(st.stats.mem_total));
+        let width = ui.p.measure(&size, 11.5, 400) + 6.0;
+        ui.right(&size, label.cut_right(width), 11.5, 400, c.dim);
+    }
+    ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, label, 12.5, 600, c.dim);
     a.cut_top(6.0);
+    let row_h = (a.h / TOP as f32).min(38.0);
     for p in st.top.iter().take(TOP) {
-        let mut r = a.cut_top(38.0);
+        let mut r = a.cut_top(row_h);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
         ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);

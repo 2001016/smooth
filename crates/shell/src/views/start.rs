@@ -11,7 +11,8 @@ pub const ROWS: usize = 8;
 const FILTERS: f32 = 42.0;
 const ROW: f32 = 50.0;
 /// The card next to the results: its picture, names and button, and a line for everything else that can be done.
-const CARD: f32 = 198.0;
+// 32 px vertical insets plus picture, caption, folder and Open.
+const CARD: f32 = 210.0;
 const LINE: f32 = 34.0;
 
 /// What is pinned in Start: the user's choice, or else the taskbar's pins.
@@ -29,8 +30,8 @@ fn listed(st: &State) -> &[smooth_platform::apps::App] {
         &[]
     }
 }
-fn searching(st: &State) -> bool {
-    !st.draft(Field::Search).trim().is_empty()
+pub fn searching(st: &State) -> bool {
+    !st.within.is_empty() || !st.draft(Field::Search).trim().is_empty()
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -38,7 +39,8 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
         // Enough for any of them, so that it stays as it is while going through the list.
         let list = st.results.iter().map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
-        return (860.0f32.min(ctx.w - 24.0), PAD + FILTERS + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
+        let extra = if st.scope == Scope::Files && st.within.is_empty() { FILTERS } else { 0.0 };
+        return (860.0f32.min(ctx.w - 24.0), PAD + FILTERS + extra + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
     let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
     let recent = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
@@ -51,8 +53,20 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
-    let top = a.cut_top(48.0);
-    let prompt = if !crate::privacy::ENABLED {
+    let mut top = a.cut_top(48.0);
+    let prompt = if let Some(p) = st.within.last() {
+        let folder = std::path::Path::new(&p.root).file_name().and_then(|n| n.to_str()).unwrap_or(&p.root);
+        let mut crumb = top.cut_left((ui.p.measure(folder, 13.0, 600) + 61.0).max(115.0).min(top.w * 0.44));
+        ui.p.fill(crumb, 14.0, c.track);
+        ui.spot(crumb, &format!("{} · {folder}", tr("Back")), 14.0, Act::LeaveProject).tip = Some(p.root.clone());
+        crumb.cut_left(11.0);
+        ui.p.icon(g::BACK, crumb.cut_left(19.0), 14.0, c.accent);
+        crumb.cut_left(9.0);
+        crumb.cut_right(10.0);
+        ui.text(folder, crumb, 13.0, 600, c.text);
+        top.cut_left(10.0);
+        tr("Search in this folder")
+    } else if !crate::privacy::ENABLED {
         tr("Search apps, files and the web")
     } else if st.cfg.search.files {
         tr("Search apps, files and folders")
@@ -126,7 +140,7 @@ pub fn body(ui: &mut Ui) {
         for row in st.recent[..recent(st)].chunks(2) {
             for ((name, path), mut r) in row.iter().zip(a.cut_top(48.0).columns(2, 6.0)) {
                 r = r.inset(2.0, 2.0);
-                ui.spot(r, name, 12.0, Act::Url(path.clone())).alt = Act::Open(What::Menu(Menu::File(path.clone())));
+                ui.spot(r, name, 12.0, Act::Url(path.clone())).alt = Act::Open(What::Menu(Menu::File(path.clone(), false)));
                 r.cut_left(8.0);
                 ui.picture(&IconRef::File(path.clone()), r.cut_left(28.0).center(26.0, 26.0));
                 r.cut_left(10.0);
@@ -172,6 +186,24 @@ fn privacy_file_icons_never_ask_for_the_document_or_thumbnail() {
     }
 }
 
+fn type_filters(ui: &mut Ui, mut filters: Rect, options: &[FileKind]) {
+    let max = (filters.w / options.len() as f32 - 5.0).max(1.0);
+    for &kind in options {
+        let title = match kind {
+            FileKind::All => tr("All"),
+            FileKind::Excel => "Excel",
+            FileKind::Word => "Word",
+            FileKind::Pdf => "PDF",
+            FileKind::Image => tr("Pictures"),
+            FileKind::Folder => tr("Folder"),
+        };
+        let w = (ui.p.measure(title, 13.0, 600) + 30.0).clamp(66.0, 174.0).min(max);
+        let selected = kind == ui.st.file_kind;
+        ui.button(filters.cut_left(w), None, title, if selected { Kind::Primary } else { Kind::Quiet }, Act::FilterFiles(kind)).role = Role::Radio(selected);
+        filters.cut_left(5.0);
+    }
+}
+
 fn results(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut filters = a.cut_top(FILTERS);
@@ -189,20 +221,29 @@ fn results(ui: &mut Ui, mut a: Rect) {
             ui.button(b, None, "‹", Kind::Normal, Act::ResultsPage(false));
         }
     }
-    let options = crate::search::scopes(st);
-    let max = (filters.w / options.len() as f32 - 5.0).max(1.0);
-    for &scope in options {
-        let title = match scope {
-            Scope::All => tr("All"),
-            Scope::Apps => tr("Apps"),
-            Scope::Windows => tr("Open window"),
-            Scope::Files => tr("Files"),
-            Scope::Folders => tr("Folder"),
-        };
-        let width = (ui.p.measure(title, 13.0, 600) + 30.0).clamp(66.0, 174.0).min(max);
-        let selected = scope == st.scope;
-        ui.button(filters.cut_left(width), None, title, if selected { Kind::Primary } else { Kind::Quiet }, Act::Scope(scope)).role = Role::Radio(selected);
-        filters.cut_left(5.0);
+    if !st.within.is_empty() {
+        type_filters(ui, filters, crate::search::PROJECT_TYPES);
+    } else {
+        let options = crate::search::scopes(st);
+        let max = (filters.w / options.len() as f32 - 5.0).max(1.0);
+        for &scope in options {
+            let title = match scope {
+                Scope::All => tr("All"),
+                Scope::Apps => tr("Apps"),
+                Scope::Windows => tr("Open window"),
+                Scope::Files => tr("Files"),
+                Scope::Folders => tr("Folder"),
+            };
+            let width = (ui.p.measure(title, 13.0, 600) + 30.0).clamp(66.0, 174.0).min(max);
+            let selected = scope == st.scope;
+            ui.button(filters.cut_left(width), None, title, if selected { Kind::Primary } else { Kind::Quiet }, Act::Scope(scope)).role = Role::Radio(selected);
+            filters.cut_left(5.0);
+        }
+        if st.scope == Scope::Files {
+            let mut types = a.cut_top(FILTERS);
+            types.cut_bottom(12.0);
+            type_filters(ui, types, crate::search::FILE_TYPES);
+        }
     }
     let mut foot = a.cut_bottom(20.0);
     let alt = st.results.get(st.selected).and_then(|h| {
@@ -212,7 +253,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
             _ => None,
         })
     });
-    for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", alt.unwrap_or("")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
+    for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", alt.unwrap_or("")), ("↑ ↓", tr("Choose")), ("Esc", if st.within.is_empty() { tr("Close") } else { tr("Back") })] {
         if what.is_empty() {
             continue;
         }
@@ -248,7 +289,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
         }
         s.alt = match (&h.act, &h.icon) {
             (Act::Launch(id), _) => Act::Open(What::Menu(Menu::StartApp(id.clone()))),
-            (_, IconRef::File(p)) => Act::Open(What::Menu(Menu::File(p.clone()))),
+            (_, IconRef::File(p)) => Act::Open(What::Menu(Menu::File(p.clone(), h.kind == tr("Folder")))),
             _ => Act::None,
         };
         let mut r = q.inset(10.0, 0.0);
@@ -283,7 +324,11 @@ fn results(ui: &mut Ui, mut a: Rect) {
         side.cut_top(2.0);
         let mut r = side.cut_top(32.0);
         let bad = *gl == g::DELETE;
+        let shortcut = matches!(act, Act::SearchHere(_) | Act::FileUsage(_));
         ui.spot(r, l, 10.0, act.clone());
+        if shortcut && r.w > ui.p.measure(l, 13.0, 400) + 180.0 {
+            ui.right("Ctrl+Shift+Enter", r.cut_right(110.0).inset(6.0, 0.0), 11.0, 400, c.faint);
+        }
         r.cut_left(10.0);
         ui.p.icon(*gl, r.cut_left(18.0), 14.0, if bad { c.bad } else { c.dim });
         r.cut_left(10.0);

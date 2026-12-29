@@ -3,12 +3,69 @@ use super::super::Hit;
 use smooth_core::search::initials;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf, Prefix};
+
+/// Type filters are applied to names in memory before either result limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Kind {
+    #[default]
+    All,
+    Excel,
+    Word,
+    Pdf,
+    Image,
+    Folder,
+}
+
+impl Kind {
+    pub fn allows(self, hit: &Hit) -> bool {
+        self.matches(&hit.name, hit.folder)
+    }
+
+    fn matches(self, name: &str, folder: bool) -> bool {
+        let types: &[&str] = match self {
+            Self::All => return true,
+            Self::Folder => return folder,
+            Self::Excel => &["xls", "xlsx", "xlsm", "xlsb", "xlt", "xltx", "xltm", "csv"],
+            Self::Word => &["doc", "docx", "docm", "dot", "dotx", "dotm", "rtf"],
+            Self::Pdf => &["pdf"],
+            Self::Image => &["jpg", "jpeg", "png", "gif", "webp", "tif", "tiff", "bmp", "svg", "ico", "heic", "heif", "avif", "jfif"],
+        };
+        !folder && name.rsplit_once('.').is_some_and(|(_, ext)| types.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+    }
+}
+
+pub(super) enum Scope {
+    Global,
+    Under(PathBuf),
+    Project(PathBuf),
+    Invalid,
+}
+
+/// Lexical checks only. Filesystem checks run on the catalog worker.
+pub(super) fn project_path(path: &Path) -> bool {
+    let mut parts = path.components();
+    let Some(Component::Prefix(p)) = parts.next() else { return false };
+    if !matches!(p.kind(), Prefix::Disk(_)) || parts.next() != Some(Component::RootDir) || path.file_name().is_none() {
+        return false;
+    }
+    parts.all(|part| {
+        let Component::Normal(name) = part else { return false };
+        let Some(s) = name.to_str() else { return false };
+        !s.starts_with('.') && !s.ends_with([' ', '.']) && !s.contains([':', '\0']) && !s.eq_ignore_ascii_case("AppData")
+    })
+}
+
+fn below(root: &Path, path: &Path) -> bool {
+    let mut parts = path.components();
+    root.components().all(|p| parts.next().is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(p.as_os_str()))) && parts.clone().next().is_some() && parts.all(|p| matches!(p, Component::Normal(_)))
+}
 
 pub struct Query {
     text: String,
     terms: Vec<String>,
-    pub(super) under: Option<String>,
+    pub(super) scope: Scope,
+    pub(super) kind: Kind,
     required: u64,
     extension: Option<String>,
     initials: bool,
@@ -27,16 +84,28 @@ impl Query {
         let terms: Vec<_> = text.split(|c: char| c.is_whitespace() || c == '*').filter(|s| !s.is_empty()).map(str::to_string).collect();
         let initials = text.len() >= 3 && text.bytes().all(|b| b.is_ascii_alphanumeric()) && text.bytes().any(|b| b.is_ascii_alphabetic());
         let required = terms.iter().fold(0, |bits, s| bits | mask(s));
-        Self { text, terms, under, extension, initials, required }
+        let scope = under.map_or(Scope::Global, |p| Scope::Under(PathBuf::from(p)));
+        Self { text, terms, scope, extension, initials, required, kind: Kind::All }
+    }
+
+    /// The selected folder is never taken from the editable search string.
+    pub fn project(input: &str, root: &str, kind: Kind) -> Self {
+        let mut q = Self::new(input);
+        q.kind = kind;
+        q.scope = if !input.contains(['/', '\\', ':', '\0']) && project_path(Path::new(root)) { Scope::Project(PathBuf::from(root)) } else { Scope::Invalid };
+        q
     }
 
     pub fn empty(&self) -> bool {
-        self.terms.is_empty() && self.under.is_none()
+        matches!(self.scope, Scope::Invalid) || self.terms.is_empty() && matches!(self.scope, Scope::Global)
     }
 
     fn rank(&self, name: &str, py: &str, folder: bool) -> Option<i32> {
-        if self.empty() {
+        if self.empty() || !self.kind.matches(name, folder) {
             return None;
+        }
+        if self.terms.is_empty() && matches!(self.scope, Scope::Project(_)) {
+            return Some(100); // No name preference: show most recently changed first.
         }
         if let Some(ext) = &self.extension {
             if folder || !name.rsplit_once('.').is_some_and(|(_, e)| e == ext) {
@@ -76,6 +145,11 @@ impl Query {
 
     /// Use the same scores when merging a short list with apps and project folders.
     pub fn score(&self, hit: &Hit) -> Option<i32> {
+        if let Scope::Project(root) = &self.scope {
+            if !below(root, Path::new(&hit.path)) {
+                return None;
+            }
+        }
         let py = if self.initials && !hit.name.is_ascii() { initials(&hit.name) } else { String::new() };
         self.rank(&hit.name.to_lowercase(), &py, hit.folder)
     }
@@ -194,6 +268,52 @@ impl<'a> Best<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_filter_runs_before_limit_and_accepts_empty_input() {
+        let mut page = Page::default();
+        for i in 0..220 {
+            page.push(&format!("成本{i}.txt"), false, i);
+        }
+        for name in ["目标成本模型.XLSM", "目标成本模型.docX", "目标成本模型.pdf", "目标成本模型.PnG", "目标成本模型.pdf.bak"] {
+            page.push(name, false, 0);
+        }
+        page.push("成本.xlsx", true, 0);
+        let root = r"D:\年度 项目";
+        for (kind, name) in [(Kind::Excel, "目标成本模型.XLSM"), (Kind::Word, "目标成本模型.docX"), (Kind::Pdf, "目标成本模型.pdf"), (Kind::Image, "目标成本模型.PnG"), (Kind::Folder, "成本.xlsx")]
+        {
+            for text in ["", "成本", "本 成"] {
+                let query = Query::project(text, root, kind);
+                let mut best = Best::default();
+                best.add(&query, 0, &page);
+                let hits = best.finish(|_| PathBuf::from(root));
+                assert_eq!(hits.len(), 1, "{kind:?} {text}");
+                assert_eq!(hits[0].name, name);
+                assert!(kind.allows(&hits[0]));
+                assert!(query.score(&hits[0]).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn project_never_reinterprets_input_as_a_root() {
+        let root = r"D:\项目";
+        let hit = |dir: &str| Hit { name: "成本汇总.XLSX".into(), path: format!(r"{dir}\成本汇总.XLSX"), folder: false };
+        for text in ["CBHZ", "汇 成本", "*.xlsx", "成本", ""] {
+            let query = Query::project(text, root, Kind::Excel);
+            assert!(query.score(&hit(r"d:\项目\部室")).is_some());
+            for other in [r"D:\项目副本", r"D:\项目\..\其他", r"D:\其他", r"E:\项目", r"\\server\项目"] {
+                assert_eq!(query.score(&hit(other)), None, "{other}");
+            }
+        }
+        for dir in ["", r"C:\", "D:项目", r"..\项目", r"D:\项目\..\其他", r"\\server\share", r"\\?\D:\项目", r"D:\.private", r"D:\AppData\cache", r"D:\项目."] {
+            assert!(Query::project("", dir, Kind::All).empty(), "{dir}");
+        }
+        for text in [r"..\成本", r"D:\其他\成本", "//share/成本", "C:成本"] {
+            assert!(Query::project(text, root, Kind::All).empty(), "{text}");
+        }
+    }
+
     #[test]
     fn search_by_name_stem_initials_words_extension_or_local_path() {
         let mut page = Page::default();

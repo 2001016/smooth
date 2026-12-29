@@ -41,7 +41,8 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
-        if crate::privacy::ENABLED && (name.starts_with("settings") || matches!(name, "bar" | "start" | "projects" | "local-files" | "local-pending" | "pill-wechat")) {
+        if crate::privacy::ENABLED && (name.starts_with("settings") || matches!(name, "bar" | "start" | "projects" | "local-files" | "local-pending" | "project-tools" | "file-types" | "pill-wechat"))
+        {
             st.cfg.restrict_to_local();
             st.user.clear();
             st.cfg.general.name.clear();
@@ -105,6 +106,30 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "start" => What::Start,
+        "project-tools" | "file-types" => {
+            let q = "成本";
+            st.drafts.insert(Field::Search, TextBox::new(q));
+            st.field = Some(Field::Search);
+            let root = r"D:\示例\2026-12 青云山铜矿项目";
+            if name == "project-tools" {
+                st.within.push(ProjectScope { root: root.into(), previous: TextBox::new("青云山"), scope: Scope::All, kind: FileKind::All });
+            } else {
+                st.scope = Scope::Files;
+                st.file_kind = FileKind::Excel;
+            }
+            for (dir, name, folder) in [
+                ("经济评价", "采矿成本测算.xlsm", false),
+                ("基础资料", "选矿成本明细.xlsx", false),
+                ("可研报告", "成本费用说明.docx", false),
+                ("基础资料", "运营成本资料.pdf", false),
+                ("归档", "成本历史数据", true),
+                ("经济评价", "成本敏感性分析.xlsx", false),
+            ] {
+                st.indexed.push(os::files::Hit { name: name.into(), path: format!(r"{root}\{dir}\{name}"), folder });
+            }
+            st.results = crate::search::results(st, q);
+            What::Start
+        }
         "local-files" | "local-pending" => {
             let q = "调研笔记";
             st.drafts.insert(Field::Search, TextBox::new(q));
@@ -650,8 +675,22 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
     st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
-    st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
-    st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
+    let now = Instant::now();
+    for k in 0..=60 {
+        let i = k as f32;
+        let cpu = 0.24 + 0.16 * (i * 0.35).sin() + if k % 13 == 0 { 0.42 } else { 0.0 };
+        let memory = 0.52
+            + 0.03 * (i * 0.32).cos()
+            + if k >= 42 {
+                0.3
+            } else if k >= 24 {
+                0.17
+            } else {
+                0.0
+            };
+        st.history.push(now - Duration::from_secs(61 - k), cpu, memory, 8e5 + 6e5 * (i * 0.3).sin(), 2.5e5 + 1.9e5 * (i * 0.5).cos());
+    }
+    st.history.push(now, st.stats.cpu, 27.0 / 32.0, st.stats.down as f32, st.stats.up as f32);
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]
         .iter()
         .map(|p| os::stats::Process { exe: format!(r"C:\Windows\{}.exe", p.0), cpu: p.1, memory: p.2 << 20 })

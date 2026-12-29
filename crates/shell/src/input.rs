@@ -785,7 +785,8 @@ impl App {
     pub fn edited(&mut self, f: Field) {
         match f {
             Field::Search => {
-                if self.st.draft(f).trim().is_empty() {
+                if self.st.within.is_empty() && self.st.draft(f).trim().is_empty() {
+                    self.st.file_kind = FileKind::All;
                     self.st.scope = Scope::All;
                 }
                 self.schedule_files();
@@ -812,9 +813,12 @@ impl App {
             return;
         }
         let menu = self.shown.menu.is_some();
-        let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
+        let searching = self.panel() == Some(&What::Start) && crate::views::start::searching(&self.st);
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
+            VK_ESCAPE if searching && !self.st.within.is_empty() && self.st.draft(Field::Search).is_empty() => {
+                return self.act(Act::LeaveProject, self.keyboard());
+            }
             VK_ESCAPE => {
                 match self.st.field {
                     Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
@@ -832,6 +836,12 @@ impl App {
                 return;
             }
             _ if self.clips_key(k, ctrl) => return,
+            VK_TAB if ctrl && searching && !menu && !self.st.within.is_empty() => {
+                let types = crate::search::PROJECT_TYPES;
+                let i = types.iter().position(|k| *k == self.st.file_kind).unwrap_or(0);
+                self.act(Act::FilterFiles(types[(i + if shift { types.len() - 1 } else { 1 }) % types.len()]), self.keyboard());
+                return;
+            }
             VK_TAB if ctrl && searching && !menu => {
                 let scopes = crate::search::scopes(&self.st);
                 let i = scopes.iter().position(|s| *s == self.st.scope).unwrap_or(0);
@@ -856,6 +866,13 @@ impl App {
                 if searching {
                     let hit = self.st.results.get(self.st.selected).cloned();
                     if let Some(h) = hit {
+                        if ctrl && shift {
+                            if let Some((_, _, action)) = h.more.iter().find(|m| matches!(m.2, Act::SearchHere(_) | Act::FileUsage(_))) {
+                                return self.act(action.clone(), self.keyboard());
+                            }
+                            // A late result can change selection. Never fall through to Run as administrator.
+                            return;
+                        }
                         let alternate = h.more.iter().find(|m| ctrl && matches!(m.2, Act::Admin(_) | Act::Reveal(_))).map(|m| m.2.clone());
                         self.act(alternate.unwrap_or(h.act), self.keyboard());
                     }

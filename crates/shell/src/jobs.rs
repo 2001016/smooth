@@ -36,7 +36,7 @@ pub enum Msg {
     Tray(os::tray::Event),
     TrayArt(Arc<crate::tray_art::Request>, Pixels),
     Windows(os::wins::Change),
-    Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Stats(Instant, os::stats::Stats, Option<(bool, Vec<os::stats::Process>)>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -231,15 +231,16 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
             while let Ok(next) = rx.try_recv() {
                 ask = next;
             }
+            let at = Instant::now();
             let now = s.sample(ask.disks, ask.disk_activity);
             let list = match ask.top {
-                Some(m) => Some(s.top(6, m)),
+                Some(m) => Some((m, s.top(6, m))),
                 None => {
                     s.clear_top();
                     None
                 }
             };
-            link.send(Msg::Stats(now, list));
+            link.send(Msg::Stats(at, now, list));
         }
     });
     tx
@@ -330,6 +331,7 @@ pub fn projects(link: &Link, roots: Vec<String>) {
 #[derive(Default)]
 pub struct Files {
     local: Option<os::files::local::Search>,
+    scoped: Option<(String, os::files::local::Search)>,
     current: Option<Arc<str>>,
 }
 impl Files {
@@ -338,15 +340,22 @@ impl Files {
             if let Some(local) = &self.local {
                 local.set(None);
             }
+            if let Some((_, local)) = &self.scoped {
+                local.set(None);
+            }
         }
+    }
+
+    pub fn leave_project(&mut self) {
+        self.scoped = None;
     }
 
     pub fn accepts(&self, token: &Arc<str>) -> bool {
         self.current.as_ref().is_some_and(|q| Arc::ptr_eq(q, token))
     }
 
-    pub fn find(&mut self, link: &Link, cfg: &smooth_core::config::SearchCfg, q: &str) {
-        if !cfg.files || q.is_empty() {
+    pub fn find(&mut self, link: &Link, cfg: &smooth_core::config::SearchCfg, q: &str, root: Option<&str>, kind: os::files::local::Kind) {
+        if !cfg.files || (q.is_empty() && root.is_none()) {
             return;
         }
         let query: Arc<str> = q.into();
@@ -355,10 +364,22 @@ impl Files {
             if self.local.is_none() {
                 self.local = os::files::local::Search::start(cfg.project_roots.clone(), link.post(Msg::Files));
             }
-            if self.local.as_ref().is_some_and(|index| index.set(Some(query.clone()))) {
+            if self.local.as_ref().is_some_and(|index| match root {
+                Some(dir) => index.set_project(query.clone(), dir, kind),
+                None => index.set_filtered(query.clone(), kind),
+            }) {
                 return;
             }
             self.local = None;
+        }
+        if let Some(dir) = root {
+            if self.scoped.as_ref().is_none_or(|(path, _)| path != dir) {
+                self.scoped = os::files::local::Search::project(dir.into(), link.post(Msg::Files)).map(|index| (dir.into(), index));
+            }
+            if !self.scoped.as_ref().is_some_and(|(_, index)| index.set_project(query.clone(), dir, kind)) {
+                link.send(Msg::Files(os::files::local::Batch { query, hits: vec![], pending: false }));
+            }
+            return;
         }
         // The existing Windows index remains available with all-drive search off.
         let link = link.clone();

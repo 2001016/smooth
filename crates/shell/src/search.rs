@@ -90,11 +90,22 @@ pub fn pins_changed(st: &mut State) {
 pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     let dir = std::path::Path::new(&f.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let mut h = hit(&f.name, &dir, IconRef::File(f.path.clone()), if f.folder { tr("Folder") } else { tr("File") }, Act::Url(f.path.clone()), 60);
-    h.more = vec![(g::FOLDER, tr("Show in folder"), Act::Reveal(f.path.clone())), (g::COPY, tr("Copy the path"), Act::Copy(f.path.clone()))];
+    h.more = file_actions(&f.path, f.folder);
     h
 }
 
+pub fn file_actions(path: &str, folder: bool) -> Vec<(char, &'static str, Act)> {
+    let action = if folder { (g::SEARCH, tr("Search in this folder"), Act::SearchHere(path.into())) } else { (g::LOCK, tr("Check file usage"), Act::FileUsage(path.into())) };
+    vec![(g::FOLDER, tr("Show in folder"), Act::Reveal(path.into())), action, (g::COPY, tr("Copy the path"), Act::Copy(path.into()))]
+}
+
+pub const PROJECT_TYPES: &[FileKind] = &[FileKind::All, FileKind::Excel, FileKind::Word, FileKind::Pdf, FileKind::Image, FileKind::Folder];
+pub const FILE_TYPES: &[FileKind] = &[FileKind::All, FileKind::Excel, FileKind::Word, FileKind::Pdf, FileKind::Image];
+
 pub fn needs_files(st: &State) -> bool {
+    if !st.within.is_empty() {
+        return st.cfg.search.files;
+    }
     let q = st.draft(Field::Search).trim();
     st.cfg.search.files && matches!(st.scope, Scope::All | Scope::Folders | Scope::Files) && !q.is_empty() && (st.cfg.search.global_files || q.chars().count() >= 2)
 }
@@ -108,6 +119,15 @@ fn command_score(q: &str, label: &str, english: &str, act: &Act) -> Option<i32> 
 /// Everything that can be answered at once. Files arrive later, from `file_hit`.
 pub fn results(st: &State, query: &str) -> Vec<Hit> {
     let q = query.trim();
+    if let Some(project) = st.within.last() {
+        if !st.cfg.search.files {
+            return vec![];
+        }
+        // The scoped backend has already ranked and limited this one directory tree.
+        // No recent items, global hits, commands or app actions may slip into it.
+        let local = smooth_platform::files::local::Query::project(q, &project.root, st.file_kind);
+        return st.indexed.iter().filter(|f| local.score(f).is_some()).map(file_hit).collect();
+    }
     if q.is_empty() {
         return vec![];
     }
@@ -193,7 +213,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             }
         }
         let mut add = |file: &smooth_platform::files::Hit, score: i32| {
-            if (st.scope == Scope::Folders && !file.folder) || (st.scope == Scope::Files && file.folder) {
+            if (st.scope == Scope::Folders && !file.folder) || (st.scope == Scope::Files && (file.folder || !st.file_kind.allows(file))) {
                 return;
             }
             if seen.insert(file.path.to_lowercase()) {
@@ -265,6 +285,59 @@ mod tests {
         }
         assert!(command_score("sz", "设置", "Settings", &Act::Open(What::Settings(Page::General))).is_some());
     }
+    #[test]
+    fn project_mode_excludes_every_other_source_even_for_identical_queries() {
+        let mut st = state();
+        st.cfg.search.files = true;
+        st.cfg.search.global_files = false;
+        st.cfg.search.recent = true;
+        st.recent = vec![("预算.xlsx".into(), r"D:\其他\预算.xlsx".into())];
+        st.within.push(ProjectScope { root: r"D:\项目 A".into(), previous: Default::default(), scope: Scope::Folders, kind: FileKind::All });
+        for (dir, name, folder) in [
+            ("项目 A", "预算.XLSM", false),
+            ("项目 A", "预算.pdf", false),
+            ("项目 AB", "预算.xlsx", false),
+            ("其他", "预算.xlsx", false),
+            (r"项目 A\资料", "预算.xlsx", false),
+            ("项目 A", "预算文件夹", true),
+        ] {
+            st.indexed.push(smooth_platform::files::Hit { name: name.into(), path: format!(r"D:\{dir}\{name}"), folder });
+        }
+        assert!(needs_files(&st));
+        assert_eq!(results(&st, "").len(), 4);
+        assert!(results(&st, "notepad").is_empty());
+        assert!(results(&st, "1+2").is_empty());
+        assert!(results(&st, r"D:\其他\预算").is_empty());
+        st.file_kind = FileKind::Excel;
+        let found = results(&st, "预算");
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().all(|h| h.more.iter().any(|a| matches!(&a.2,Act::FileUsage(path) if path.starts_with(r"D:\项目 A\")))));
+        st.file_kind = FileKind::Folder;
+        let found = results(&st, "预算");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].more.iter().any(|a| matches!(&a.2, Act::SearchHere(_))));
+        assert!(!found[0].more.iter().any(|a| matches!(&a.2, Act::FileUsage(_))));
+        st.cfg.search.files = false;
+        assert!(!needs_files(&st));
+        assert!(results(&st, "预算").is_empty());
+    }
+
+    #[test]
+    fn filter_files_tab_before_merging_recent_items() {
+        let mut st = state();
+        st.cfg.search.files = true;
+        st.scope = Scope::Files;
+        st.file_kind = FileKind::Pdf;
+        st.cfg.search.recent = true;
+        st.recent = vec![("报告.docx".into(), r"D:\old\报告.docx".into())];
+        for name in ["报告.PDF", "报告.jpg", "报告.pdf.exe"] {
+            st.indexed.push(smooth_platform::files::Hit { name: name.into(), path: format!(r"D:\Demo\{name}"), folder: false });
+        }
+        let hits = results(&st, "报告");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "报告.PDF");
+    }
+
     #[test]
     fn mixed_case_portable_app_precedes_archives_and_is_not_repeated() {
         let mut st = state();

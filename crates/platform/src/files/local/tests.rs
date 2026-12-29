@@ -30,6 +30,33 @@ fn finish(catalog: &mut Catalog, readers: &Readers) {
 }
 
 #[test]
+fn project_uses_only_its_own_subtree() {
+    // Set up two independent, preloaded roots so this test doesn't touch a real drive.
+    let mut catalog = Catalog::new(vec![r"D:\项目".into(), r"D:\项目旧".into()], vec![]);
+    for (id, name) in [(0, "资料"), (1, "旧表.xlsx"), (2, "成本明细.xlsx")] {
+        let mut page = Page::default();
+        page.push(name, id == 0, 0);
+        catalog.install(Task { id, path: catalog.path(id), refresh: false }, page, false);
+    }
+    let query = Query::project("", r"D:\项目", Kind::Excel);
+    let hits = catalog.results(&query);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].path, r"D:\项目\资料\成本明细.xlsx");
+    assert!(catalog.results(&Query::project(r"D:\项目旧\", r"D:\项目", Kind::All)).is_empty());
+    assert!(catalog.results(&Query::project("", r"D:\不存在", Kind::All)).is_empty());
+    assert_eq!(catalog.results(&Query::new("*.xlsx")).len(), 2);
+}
+
+#[test]
+fn project_only_catalog_never_falls_back_to_fixed_drives() {
+    for dir in [r"D:\", r"\\server\share", r"D:\.hidden", r"D:\AppData\Example", r"Z:\NoSuchDrive"] {
+        let catalog = Catalog::project(dir.into(), vec![r"D:\".into()]);
+        assert!(catalog.roots.is_empty());
+        assert!(!catalog.work(true));
+    }
+}
+
+#[test]
 fn local_only_no_body_no_hidden_no_depth_limit() {
     let tmp = Temp::new("ordinary");
     let root = &tmp.0;
@@ -148,4 +175,50 @@ fn live_updates_also_cover_idle_and_a_repeated_query() {
     expect(&again, &[]);
     drop(search);
     worker.join().unwrap();
+}
+
+#[test]
+fn project_worker_filters_real_subfolders_and_drops_stale_types() {
+    let tmp = Temp::new("project-worker");
+    let dir = tmp.0.join("项目 A");
+    let other = tmp.0.join("项目 AB");
+    fs::create_dir_all(dir.join("报表")).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("成本.xlsx"), "").unwrap();
+    fs::write(dir.join("报表").join("成本.XLSM"), "").unwrap();
+    fs::write(dir.join("成本.PDF"), "").unwrap();
+    fs::write(dir.join("成本.docx"), "").unwrap();
+    let root = dir.to_str().unwrap();
+    // On Windows the default temp folder is often under excluded AppData.
+    if !query::project_path(&dir) || !crate::stats::fixed().iter().any(|d| root.starts_with(&format!("{d}:\\"))) {
+        return;
+    }
+    let (out, inbox) = channel::<Batch>();
+    let index = Search::project(
+        root.to_owned(),
+        Arc::new(move |batch| {
+            let _ = out.send(batch);
+        }),
+    )
+    .unwrap();
+    let expect = |text: &str, kind: Kind, title: &str| {
+        let key: Arc<str> = text.into();
+        assert!(index.set_project(key.clone(), root, kind));
+        let deadline = Instant::now() + Duration::from_secs(6);
+        loop {
+            let batch = inbox.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+            if Arc::ptr_eq(&batch.query, &key) && !batch.pending {
+                assert_eq!(batch.hits.len(), 1);
+                assert_eq!(batch.hits[0].name, title);
+                assert!(Path::new(&batch.hits[0].path).starts_with(&dir));
+                break;
+            }
+        }
+    };
+    expect("", Kind::Excel, "成本.XLSM");
+    assert!(index.set_project("成本".into(), root, Kind::Word));
+    expect("成本", Kind::Pdf, "成本.PDF");
+    expect("成本", Kind::Word, "成本.docx");
+    expect("", Kind::Folder, "报表");
+    drop(index);
 }

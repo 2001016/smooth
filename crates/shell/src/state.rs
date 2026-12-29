@@ -15,7 +15,7 @@ use smooth_core::usage::Plan;
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -63,7 +63,7 @@ pub enum Menu {
     StartApp(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
-    File(String),
+    File(String, bool),
     Bar,
     Power,
     /// The languages to choose from.
@@ -206,6 +206,10 @@ pub enum Act {
     Slide(Slide),
     Result(usize),
     Scope(Scope),
+    SearchHere(String),
+    LeaveProject,
+    FilterFiles(FileKind),
+    FileUsage(String),
     ResultsPage(bool),
     Session(Session),
     Wifi(bool),
@@ -253,6 +257,16 @@ pub enum Scope {
     Windows,
     Folders,
     Files,
+}
+
+pub use os::files::local::Kind as FileKind;
+
+/// Breadcrumbs exist only while Start is open.
+pub struct ProjectScope {
+    pub root: String,
+    pub previous: TextBox,
+    pub scope: Scope,
+    pub kind: FileKind,
 }
 
 #[derive(Clone)]
@@ -426,8 +440,7 @@ pub struct State {
     pub in_use: os::privacy::InUse,
 
     pub stats: os::stats::Stats,
-    pub cpu: VecDeque<f32>,
-    pub traffic: VecDeque<(f32, f32)>,
+    pub history: smooth_core::performance::History,
     pub top: Vec<os::stats::Process>,
 
     pub notes: Vec<os::notify::Note>,
@@ -465,6 +478,8 @@ pub struct State {
     pub field: Option<Field>,
     pub results: Vec<Hit>,
     pub scope: Scope,
+    pub within: Vec<ProjectScope>,
+    pub file_kind: FileKind,
     pub projects: Vec<smooth_platform::files::projects::Project>,
     pub indexed: Vec<smooth_platform::files::Hit>,
     pub file_pending: bool,
@@ -520,8 +535,7 @@ impl State {
             plans: vec![],
             in_use: Default::default(),
             stats: Default::default(),
-            cpu: Default::default(),
-            traffic: Default::default(),
+            history: Default::default(),
             top: vec![],
             notes: vec![],
             notes_denied: false,
@@ -553,6 +567,8 @@ impl State {
             field: None,
             results: vec![],
             scope: Scope::All,
+            within: vec![],
+            file_kind: FileKind::All,
             projects: vec![],
             indexed: vec![],
             file_pending: false,

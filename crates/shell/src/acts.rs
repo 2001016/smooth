@@ -52,7 +52,14 @@ impl App {
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
-                let from = matches!(w, What::Windows(_)).then_some(at.from);
+                let from = match &w {
+                    What::Windows(_) => Some(at.from),
+                    // Keep the original bar anchor when switching tabs, including unpinned metrics.
+                    What::Widget(Island::Cpu | Island::Memory | Island::Network) => {
+                        self.shown.panel.as_ref().filter(|p| p.monitor == at.monitor && matches!(p.what, What::Widget(Island::Cpu | Island::Memory | Island::Network))).map(|p| p.from)
+                    }
+                    _ => None,
+                };
                 self.open(w, Some(at.monitor), from)
             }
             Act::Toggle(w) => {
@@ -287,10 +294,48 @@ impl App {
             }
             Act::Field(f) => self.set_field(Some(f)),
             Act::Submit(f) => self.submit(f),
+            Act::FileUsage(path) => {
+                self.close(false);
+                util::thread("file usage", move || smooth_platform::file_usage::show(&path));
+            }
+            Act::SearchHere(root) => {
+                if self.st.cfg.search.files && self.panel() == Some(&What::Start) {
+                    self.focus = None;
+                    self.set_field(Some(Field::Search));
+                    let previous = self.st.drafts.insert(Field::Search, TextBox::default()).unwrap_or_default();
+                    self.st.within.push(ProjectScope { root, previous, scope: self.st.scope, kind: self.st.file_kind });
+                    self.st.file_kind = FileKind::All;
+                    self.st.scope = Scope::All;
+                    self.edited(Field::Search);
+                    self.dirty |= topic::VIEW | topic::EDIT;
+                }
+            }
+            Act::LeaveProject => {
+                if let Some(project) = self.st.within.pop() {
+                    self.to.files.leave_project();
+                    self.focus = None;
+                    self.set_field(Some(Field::Search));
+                    self.st.drafts.insert(Field::Search, project.previous);
+                    self.st.scope = project.scope;
+                    self.st.file_kind = project.kind;
+                    self.edited(Field::Search);
+                    self.dirty |= topic::VIEW | topic::EDIT;
+                }
+            }
+            Act::FilterFiles(kind) => {
+                self.focus = None;
+                self.set_field(Some(Field::Search));
+                if self.st.file_kind != kind {
+                    self.st.file_kind = kind;
+                    self.edited(Field::Search);
+                }
+            }
             Act::Scope(scope) => {
                 let files_before = crate::search::needs_files(&self.st);
+                let filtered = self.st.file_kind != FileKind::All;
+                self.st.file_kind = FileKind::All;
                 self.st.scope = scope;
-                if crate::search::needs_files(&self.st) != files_before {
+                if filtered || crate::search::needs_files(&self.st) != files_before {
                     self.schedule_files();
                 }
                 self.set_field(Some(Field::Search));

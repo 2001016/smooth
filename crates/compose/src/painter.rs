@@ -339,11 +339,16 @@ impl<'a> Painter<'a> {
     }
     /// A smooth line through `values` (0..=1, left to right), optionally with a soft fill below.
     pub fn chart(&self, a: Rect, values: &[f32], width: f32, col: Color, fill: bool) {
+        let span = values.len().saturating_sub(1).max(1) as f32;
+        let points: Vec<_> = values.iter().enumerate().map(|(i, &y)| (i as f32 / span, y)).collect();
+        self.timed_chart(a, &points, width, col, fill);
+    }
+    /// Nonuniform samples with relative positions and heights in 0..=1.
+    pub fn timed_chart(&self, a: Rect, values: &[(f32, f32)], width: f32, col: Color, fill: bool) {
         if values.len() < 2 {
             return;
         }
-        let step = a.w / (values.len() - 1) as f32;
-        let p = |i: usize| (a.x + i as f32 * step, a.bottom() - values[i].clamp(0.0, 1.0) * a.h);
+        let p = |i: usize| (a.x + values[i].0.clamp(0.0, 1.0) * a.w, a.bottom() - values[i].1.clamp(0.0, 1.0) * a.h);
         let curve = |s: &ID2D1GeometrySink| unsafe {
             for i in 1..values.len() {
                 let (p0, p1) = (p(i - 1), p(i));
@@ -353,10 +358,10 @@ impl<'a> Painter<'a> {
         };
         if fill {
             let g = self.path(|s| unsafe {
-                s.BeginFigure(v2(a.x, a.bottom()), D2D1_FIGURE_BEGIN_FILLED);
+                s.BeginFigure(v2(p(0).0, a.bottom()), D2D1_FIGURE_BEGIN_FILLED);
                 s.AddLine(v2(p(0).0, p(0).1));
                 curve(s);
-                s.AddLine(v2(a.right(), a.bottom()));
+                s.AddLine(v2(p(values.len() - 1).0, a.bottom()));
                 s.EndFigure(D2D1_FIGURE_END_CLOSED);
             });
             if let (Some(g), Some(b)) = (g, self.gradient(&[(0.0, col.alpha(col.a * 0.35)), (1.0, col.alpha(0.0))], (a.x, a.y), (a.x, a.bottom()))) {

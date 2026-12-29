@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
-/// Where releases come from.
-pub const REPO: &str = "fursonek/smooth";
+/// The privacy build never connects. A compatibility build can only
+/// accept assets belonging to this fork, never an upstream release.
+pub const REPO: &str = "2001016/smooth";
 /// The file of a release that is the program.
 const FILE: &str = "smooth.exe";
 /// Nothing this program has a reason to be bigger than.
@@ -68,9 +69,13 @@ pub fn read(json: &str) -> Option<Release> {
         sum: digest.strip_prefix("sha256:")?.into(),
         page: text(&v, "html_url"),
     };
-    let ours = r.url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
-        && r.api.starts_with(&format!("https://api.github.com/repos/{REPO}/releases/assets/"))
-        && r.page.starts_with(&format!("https://github.com/{REPO}/releases/"));
+    // Match the complete versioned asset, not just the owner prefix.
+    let tag = v["tag_name"].as_str()?;
+    let version = r.version.to_string();
+    let ours = (tag == version || tag == format!("v{version}"))
+        && r.page == format!("https://github.com/{REPO}/releases/tag/{tag}")
+        && r.url == format!("https://github.com/{REPO}/releases/download/{tag}/{FILE}")
+        && r.api.strip_prefix(&format!("https://api.github.com/repos/{REPO}/releases/assets/")).is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
     let whole = r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size);
     (ours && whole).then_some(r)
 }
@@ -155,12 +160,12 @@ mod tests {
 
     fn answer(change: impl Fn(&mut Value)) -> Option<Release> {
         let mut v = serde_json::json!({
-            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/fursonek/smooth/releases/tag/v0.3.0",
+            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/2001016/smooth/releases/tag/v0.3.0",
             "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
             "assets": [{
                 "name": "smooth.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-                "url": "https://api.github.com/repos/fursonek/smooth/releases/assets/1",
-                "browser_download_url": "https://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe",
+                "url": "https://api.github.com/repos/2001016/smooth/releases/assets/1",
+                "browser_download_url": "https://github.com/2001016/smooth/releases/download/v0.3.0/smooth.exe",
             }],
         });
         change(&mut v);
@@ -192,9 +197,22 @@ mod tests {
         assert_eq!(answer(|v| v["assets"][0]["digest"] = Value::Null), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = "sha256:12".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["size"] = (1u64 << 40).into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/fursonek/smooth-shell/releases/download/v0.3.0/smooth.exe".into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/2001016/smooth-shell/releases/download/v0.3.0/smooth.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/2001016/smooth/releases/download/v0.3.0/smooth.exe".into()), None);
         assert_eq!(read(r#"{"message": "Not Found"}"#), None);
+    }
+    #[test]
+    fn only_exact_personal_release_assets_are_accepted() {
+        for bad in [
+            "https://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe",
+            "https://github.com/2001016/smooth/releases/download/v0.2.9/smooth.exe",
+            "https://github.com/2001016/smooth/releases/download/v0.3.0/other.exe",
+        ] {
+            assert!(answer(|v| v["assets"][0]["browser_download_url"] = bad.into()).is_none());
+        }
+        assert!(answer(|v| v["html_url"] = "https://github.com/fursonek/smooth/releases/tag/v0.3.0".into()).is_none());
+        assert!(answer(|v| v["assets"][0]["url"] = "https://api.github.com/repos/fursonek/smooth/releases/assets/1".into()).is_none());
+        assert!(answer(|v| v["assets"][0]["url"] = "https://api.github.com/repos/2001016/smooth/releases/assets/1/other".into()).is_none());
     }
     #[test]
     fn told_once() {

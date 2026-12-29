@@ -544,7 +544,7 @@ impl App {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
                 Tick::Stats,
-                if self.st.cpu.len() < 2 {
+                if self.st.history.warming_up() {
                     250
                 } else if widget.is_some() {
                     1000
@@ -684,7 +684,8 @@ impl App {
             }
             Tick::Files => {
                 if self.st.file_pending && self.panel() == Some(&What::Start) {
-                    self.to.files.find(&self.link, &self.st.cfg.search, self.st.draft(Field::Search).trim());
+                    let root = self.st.within.last().map(|p| p.root.as_str());
+                    self.to.files.find(&self.link, &self.st.cfg.search, self.st.draft(Field::Search).trim(), root, self.st.file_kind);
                 }
             }
             Tick::Towns => {
@@ -1080,18 +1081,15 @@ impl App {
                     self.after(Tick::Cover, 300);
                 }
             }
-            Msg::Stats(s, top) => {
-                st.cpu.push_back(s.cpu);
-                st.traffic.push_back((s.down as f32, s.up as f32));
-                while st.cpu.len() > 60 {
-                    st.cpu.pop_front();
-                }
-                while st.traffic.len() > 60 {
-                    st.traffic.pop_front();
-                }
+            Msg::Stats(at, s, top) => {
+                let memory = s.mem_used as f32 / s.mem_total.max(1) as f32;
+                st.history.push(at, s.cpu, memory, s.down as f32, s.up as f32);
                 st.stats = s;
-                if let Some(t) = top {
-                    st.top = t;
+                if let Some((by_memory, rows)) = top {
+                    let island = if by_memory { Island::Memory } else { Island::Cpu };
+                    if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Widget(island)) {
+                        st.top = rows;
+                    }
                 }
                 self.dirty |= topic::STATS;
             }
@@ -1452,6 +1450,13 @@ impl App {
         self.to.files.clear();
         self.st.file_pending = false;
     }
+    fn reset_search(&mut self) {
+        self.cancel_files();
+        self.to.files.leave_project();
+        self.st.within.clear();
+        self.st.file_kind = FileKind::All;
+    }
+
     pub fn schedule_files(&mut self) {
         self.cancel_files();
         self.st.indexed.clear();
@@ -1486,7 +1491,7 @@ impl App {
             return;
         }
         let q = self.st.draft(Field::Search).to_string();
-        if q.trim().is_empty() {
+        if q.trim().is_empty() && self.st.within.is_empty() {
             return;
         }
         let next = crate::search::results(&self.st, &q);
@@ -1783,7 +1788,7 @@ impl App {
         }
         let fresh = self.panel() != Some(&what);
         if fresh && self.panel() == Some(&What::Start) {
-            self.cancel_files();
+            self.reset_search();
         }
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
@@ -1834,7 +1839,7 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
-                self.cancel_files();
+                self.reset_search();
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.st.scope = Scope::All;
@@ -1894,7 +1899,7 @@ impl App {
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
         if p.what == What::Start {
-            self.cancel_files();
+            self.reset_search();
         }
         if p.what == What::Switcher {
             self.clear_switch();
@@ -2487,6 +2492,8 @@ impl App {
         }
         if was.search.files != now.search.files || was.search.global_files != now.search.global_files || was.search.project_roots != now.search.project_roots {
             self.to.files = Default::default();
+            self.st.within.clear();
+            self.st.file_kind = FileKind::All;
             self.st.results.clear();
             self.st.projects.clear();
             self.projects_at = None;

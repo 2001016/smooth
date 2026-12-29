@@ -8,8 +8,8 @@ mod tests;
 mod watch;
 use super::Hit;
 use crate::Post;
-pub use query::Query;
-use query::{Best, Page};
+use query::{Best, Page, Scope};
+pub use query::{Kind, Query};
 use read::{Readers, Task};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::windows::fs::MetadataExt;
@@ -28,7 +28,7 @@ pub struct Batch {
 }
 
 enum Order {
-    Query(Option<Arc<str>>),
+    Query(Option<Arc<str>>, Option<String>, Kind),
     Stop,
 }
 
@@ -40,6 +40,16 @@ pub struct Search {
 impl Search {
     /// Create only after the first local search. Resolve drives and folders on the worker.
     pub fn start(projects: Vec<String>, post: Post<Batch>) -> Option<Self> {
+        Self::spawn(None, projects, post)
+    }
+
+    /// An independent catalog for use when all-drive search is off.
+    /// It only enumerates and watches the selected directory, never its siblings.
+    pub fn project(root: String, post: Post<Batch>) -> Option<Self> {
+        Self::spawn(Some(PathBuf::from(root)), vec![], post)
+    }
+
+    fn spawn(project: Option<PathBuf>, projects: Vec<String>, post: Post<Batch>) -> Option<Self> {
         let (tx, rx) = channel();
         let wake = Arc::new(Event::new(false).ok()?);
         let event = wake.clone();
@@ -50,6 +60,10 @@ impl Search {
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                 }
                 let roots: Vec<_> = crate::stats::fixed().into_iter().map(|d| PathBuf::from(format!("{d}:\\"))).collect();
+                if let Some(root) = project {
+                    run(rx, &event, Catalog::project(root, roots), post);
+                    return;
+                }
                 let mut priority = vec![];
                 if let Some(home) = super::home().map(PathBuf::from) {
                     priority.extend(["Desktop", "Documents", "Downloads", "Pictures"].map(|name| home.join(name)));
@@ -63,7 +77,19 @@ impl Search {
     }
 
     pub fn set(&self, text: Option<Arc<str>>) -> bool {
-        let sent = self.tx.send(Order::Query(text)).is_ok();
+        self.send(Order::Query(text, None, Kind::All))
+    }
+
+    pub fn set_filtered(&self, text: Arc<str>, kind: Kind) -> bool {
+        self.send(Order::Query(Some(text), None, kind))
+    }
+
+    pub fn set_project(&self, text: Arc<str>, root: &str, kind: Kind) -> bool {
+        self.send(Order::Query(Some(text), Some(root.into()), kind))
+    }
+
+    fn send(&self, order: Order) -> bool {
+        let sent = self.tx.send(order).is_ok();
         self.wake.signal();
         sent
     }
@@ -125,6 +151,9 @@ impl Node {
 
 struct Catalog {
     roots: Vec<PathBuf>,
+    // In project-only mode roots is the one selected folder, but directory
+    // validation still starts at the drive to catch replaced ancestors.
+    drives: Option<Vec<PathBuf>>,
     priority: Vec<PathBuf>,
     nodes: Vec<Node>,
     free: Vec<usize>,
@@ -139,7 +168,15 @@ impl Catalog {
     fn new(roots: Vec<PathBuf>, priority: Vec<PathBuf>) -> Self {
         let nodes = (0..roots.len()).map(|i| Node::new(i, 0, true)).collect();
         let todo = (0..roots.len()).collect();
-        Self { roots, priority, nodes, todo, later: VecDeque::new(), dirty: HashSet::new(), invalid: HashSet::new(), repair: VecDeque::new(), free: vec![] }
+        Self { roots, drives: None, priority, nodes, todo, later: VecDeque::new(), dirty: HashSet::new(), invalid: HashSet::new(), repair: VecDeque::new(), free: vec![] }
+    }
+
+    fn project(root: PathBuf, drives: Vec<PathBuf>) -> Self {
+        let windows = std::env::var_os("SystemRoot").map(PathBuf::from);
+        let valid = query::project_path(&root) && allowed(&root, &drives, windows.as_deref());
+        let mut catalog = Self::new(if valid { vec![root] } else { vec![] }, vec![]);
+        catalog.drives = Some(drives);
+        catalog
     }
 
     fn path(&self, mut id: usize) -> PathBuf {
@@ -288,7 +325,7 @@ impl Catalog {
             let Some(id) = entry else { break };
             let node = &self.nodes[id];
             if node.parent != UNUSED && node.loaded == repair {
-                batch.push(Task { id, path: self.path(id), refresh: repair });
+                batch.push(Task { id, path: self.path(id), refresh: repair || self.drives.is_some() });
             }
         }
         let mut changed = false;
@@ -300,8 +337,17 @@ impl Catalog {
 
     fn results(&self, query: &Query) -> Vec<Hit> {
         let mut best = Best::default();
-        if let Some(prefix) = &query.under {
-            let Some(root) = self.locate(Path::new(prefix)) else { return vec![] };
+        if matches!(query.scope, Scope::Invalid) {
+            return vec![];
+        }
+        if let Scope::Project(prefix) | Scope::Under(prefix) = &query.scope {
+            let Some(root) = self.locate(prefix) else { return vec![] };
+            if matches!(query.scope, Scope::Project(_)) {
+                let windows = std::env::var_os("SystemRoot").map(PathBuf::from);
+                if !allowed(&self.path(root), self.drives.as_deref().unwrap_or(&self.roots), windows.as_deref()) {
+                    return vec![];
+                }
+            }
             let mut dirs = vec![root];
             while let Some(id) = dirs.pop() {
                 let page = &self.nodes[id].page;
@@ -318,7 +364,7 @@ impl Catalog {
 }
 
 fn run(rx: Receiver<Order>, event: &Event, mut catalog: Catalog, post: Post<Batch>) {
-    let readers = Readers::new(&catalog.roots);
+    let readers = Readers::new(catalog.drives.as_deref().unwrap_or(&catalog.roots));
     if readers.count == 0 {
         return;
     }
@@ -334,8 +380,17 @@ fn run(rx: Receiver<Order>, event: &Event, mut catalog: Catalog, post: Post<Batc
         while let Ok(order) = rx.try_recv() {
             match order {
                 Order::Stop => return,
-                Order::Query(text) => {
-                    active = text.map(|s| (Query::new(&s), s));
+                Order::Query(text, project, kind) => {
+                    active = text.map(|s| {
+                        let query = if let Some(root) = project {
+                            Query::project(&s, &root, kind)
+                        } else {
+                            let mut query = Query::new(&s);
+                            query.kind = kind;
+                            query
+                        };
+                        (query, s)
+                    });
                     previous = None;
                     publish = active.is_some();
                     next = Instant::now();
