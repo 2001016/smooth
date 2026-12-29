@@ -559,7 +559,9 @@ impl App {
     fn slide_end(&mut self, s: &Slide) {
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
-            let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
+            if let Some(to) = &self.to.media {
+                let _ = to.send(smooth_platform::media::Cmd::Seek(t.position));
+            }
         }
     }
 
@@ -1273,6 +1275,9 @@ impl App {
         }
     }
     pub fn dropped(&mut self, _h: isize, files: Vec<String>, text: Option<String>) {
+        if crate::privacy::ENABLED {
+            return;
+        }
         use smooth_core::stash::StashKind;
         if !files.is_empty() {
             self.keep(StashKind::Files(files));

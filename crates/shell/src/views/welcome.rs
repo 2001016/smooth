@@ -21,9 +21,15 @@ pub fn draw(ui: &mut Ui, step: u8) {
         0 => {
             mark(ui, rect(a.x, a.y, 44.0, 44.0));
             a.cut_top(62.0);
-            ui.text(&tr("This is {}").replace("{}", smooth_core::APP), a.cut_top(36.0), 26.0, 600, c.text);
+            let product = if crate::privacy::ENABLED { "Smooth Privacy" } else { smooth_core::APP };
+            ui.text(&tr("This is {}").replace("{}", product), a.cut_top(36.0), 26.0, 600, c.text);
             a.cut_top(6.0);
-            let h = ui.para(tr("A floating bar instead of the taskbar, and one pill in the middle that turns into whatever you need: music, search, notes, a timer."), a, 14.0, c.dim);
+            let intro = if crate::privacy::ENABLED {
+                tr("Search stays on this PC. Web search, weather, subscriptions and update checks are off.")
+            } else {
+                tr("A floating bar instead of the taskbar, and one pill in the middle that turns into whatever you need: music, search, notes, a timer.")
+            };
+            let h = ui.para(intro, a, 14.0, c.dim);
             a.cut_top(h + 20.0);
             for (gl, t) in [
                 (g::KEYBOARD, tr("The Windows key opens Start and search")),

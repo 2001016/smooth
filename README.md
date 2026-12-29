@@ -1,46 +1,50 @@
-<p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
-<h1 align="center">Smooth</h1>
-<p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
-<p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
+<h1 align="center">Smooth Privacy · 隐私增强版</h1>
 
-## 微信增强版 · 办公功能
+本分支默认编译 Windows 隐私增强版，保留微信灵动岛、Win 键项目搜索、拼音、多窗口点选和胶囊拖动。查看[中文使用与隐私说明](docs/PRIVACY.zh-CN.md)，其中包含配置迁移、微信重复横幅处理和验证方法。
 
-此分支保留微信胶囊，另外集成下列社区改动。上方 Download 和应用内的上游更新仍指向原版。请保留当前分支编译的程序，以便在安装原版后切回。
+**确认版本**　运行 `smooth.exe --version` 应显示 `Smooth 0.6.0 (Privacy)`。上游 Releases 提供的是上游版本。请使用本分支构建的程序。不要同时运行两个版本。
+
+- 微信通过窗口闪烁和托盘图标变化提醒。主窗口可识别且已开启预览时，保留头像、摘要与点击定位。收起到托盘时显示简短提醒，不再模拟悬停来唤出微信浮窗。
+- 不订阅 Windows 通知中心，不收集剪贴板历史、最近文件、媒体会话、AI 账户或屏幕使用时长。网页搜索、联网订阅、天气和更新检查已关闭。
+- 首次运行从旧配置迁移本地偏好，隐私版保存到 `%LOCALAPPDATA%\Smooth\Privacy\config.toml`。原配置和历史文件保留在原处。
+
+### Build this branch on Windows
+
+This branch builds the privacy edition by default. It keeps WeChat alerts and local project search. It disables Smooth's web requests, update checks, account integrations and notification history access.
+
+```powershell
+cargo build --release --locked -p smooth-shell --features privacy
+.\target\release\smooth.exe --version
+```
+
+## 办公功能
+
+本分支沿用微信增强版已经集成的社区改动。
 
 | 功能 | 用法 | 原始贡献 |
 | --- | --- | --- |
 | 拼音搜索 | 在开始菜单或 Alt+Tab 中用 `wx`、`weixin` 搜索微信，也可以用首字母或混合拼音筛选中文窗口标题。 | [HappyOwl-Wen · #745](https://github.com/fursonek/smooth/pull/745) |
 | 多窗口点选 | 在「设置 → 任务栏 → 应用」开启「单击显示应用的窗口」。单击有多个窗口的图标即可选择预览，再点收起。单窗口、通知和 Win+数字 保持原来的行为。 | [fernan-gonzalez · #1287](https://github.com/fursonek/smooth/pull/1287) |
-| 拖动胶囊 | 关闭展开的面板，按住胶囊左右拖过其他组件的中心即可调整顺序。截图显示期间优先拖出图片。 | [MrCrafter32 · #1119](https://github.com/fursonek/smooth/pull/1119) |
+| 拖动胶囊 | 关闭展开的面板，按住胶囊左右拖过其他组件的中心即可调整顺序。 | [MrCrafter32 · #1119](https://github.com/fursonek/smooth/pull/1119) |
 
 ## Win 键搜索
 
 按 Win 直接输入应用、窗口、文件或项目文件夹名称。点击「全部」「应用」「已打开的窗口」「文件夹」「文件」切换范围。Ctrl + Tab 切换分类，方向键或滚轮移动选择，Page Up / Page Down 翻页。Enter 打开，选择文件或文件夹后 Ctrl + Enter 可在资源管理器中定位。
 
-在「开始和搜索」中启用「搜索文件」。通用文件搜索使用 Windows 索引。启用最近文件时，也会匹配最近文档。项目目录可通过本机配置文件 %LOCALAPPDATA%\Smooth\config.toml 的现有 `[search]` 段设置，范围由 `project_roots` 指定，例如 `project_roots = ['D:\Projects']`。请先退出 Smooth 再手动编辑配置。
+在「开始和搜索」中启用「搜索文件」。通用文件搜索使用 Windows 索引。隐私版关闭最近文档和网页搜索。项目目录可通过本机配置文件 %LOCALAPPDATA%\Smooth\Privacy\config.toml 的现有 `[search]` 段设置，范围由 `project_roots` 指定，例如 `project_roots = ['D:\Projects']`。请先退出 Smooth 再手动编辑配置。
 
 在指定目录内，输入「青云山铜矿项目」「云山铜矿」或 `qystkxm` 都能找到「2026-12-5 青云山铜矿项目」。查询忽略空格和常见分隔符，去掉日期后与查询相同的目录优先。同名项目按完整路径区分。初次启动及间隔至少 45 秒再打开开始菜单时，在后台收集本地目录名称和路径，只保留在内存中。最多 12 层、30,000 个目录，排除隐藏、系统、链接与云端占位目录。每次最多展示 80 个项目目录匹配和 40 个 Windows 索引匹配。
 
 ## 微信胶囊提醒
 
-本分支在 Smooth 0.6.0 上增加了 Windows 微信提醒。上方 Download 链接指向原版。要体验本分支，请在 Windows 上运行 `cargo build --release --locked -p smooth-shell`，退出旧版后打开 `target\release\smooth.exe`。
+在 **设置 → 通知** 开启「在胶囊中显示」和「微信」。微信窗口在后台闪烁或托盘图标连续变化时，Smooth 合并同一轮信号。勿扰和专注期间不显示。托盘检测需要 Smooth 接管任务栏。预览模式 `--try` 不接管托盘。微信不发出任何可识别信号时，可能没有提醒。
 
-- 在 **设置 → 通知** 中开启「在胶囊中显示」和「微信」。微信开关默认开启，也可在配置文件的 `[alerts]` 下设置 `wechat = false` 关闭补充提醒。Windows 原生通知仍沿用原有设置。
-- 让微信退到后台，收到一条非免打扰消息时观察胶囊。Smooth 监听 `Weixin.exe` 和 `WeChat.exe` 的窗口闪烁或托盘图标连续变化。托盘检测需要 Smooth 接管任务栏，预览模式 `--try` 不接管托盘。
-- 点击带头像的胶囊，Smooth 会尝试选中对应的未读会话。持续闪烁合并为一次提醒，勿扰和专注期间保持安静。如果微信既不发系统通知，也不闪烁，胶囊就收不到信号。
+| 微信状态 | 胶囊内容 |
+| --- | --- |
+| 微信主窗口在聊天页，未最小化，已开启「微信消息预览」 | 仅在能确认一条新未读会话时显示头像、会话名和列表摘要。窗口可以被其他应用覆盖。 |
+| 最小化、收起到托盘、关闭预览或匹配不唯一 | 显示「微信 · 有新消息，点击查看」。不弹出托盘预览，不恢复主窗口。 |
 
-### 可选的头像、昵称和消息预览
-
-在 **设置 → 通知** 中分别开启下面两个选项。它们默认关闭，适配 Windows 微信 4.2.1.57 的标准布局。预览可能被旁人或屏幕共享看到，演示前可关闭。
-
-| 微信的状态 | 开关及对应的 `[alerts]` 配置 | 胶囊内容 |
-| --- | --- | --- |
-| 停在「聊天」页，窗口可被其他应用盖住 | 微信消息预览 · `wechat_preview = true` | 头像、会话名和列表第二行摘要 |
-| 最小化或关闭到托盘 | 微信托盘预览 · `wechat_tray_preview = true` | 头像、会话名和微信原来的红色未读数字角标 |
-
-- **聊天列表**。在窗口出现及离开微信时记录未读行的特征。微信闪烁时，只有列表可见范围内恰好一条带数字角标的会话更新才显示详情。私聊显示对方昵称或备注，群聊沿用群头像、群名及微信给出的发言人摘要。长消息、图片及语音以列表实际显示为准。
-- **最小化和托盘**。需要 Smooth 接管任务栏。每轮闪烁只请求一次微信自己的托盘悬停提示。微信浮窗可能在鼠标附近短暂出现，Smooth 不移动鼠标、不点击、不恢复主窗口。该浮窗没有消息正文，不能据此显示正文。只有新出现且可确认是单个会话的提示才会显示头像和数字，不会使用上一次隐藏的提示或旧消息。
-- **计时**。有可用来源时最多等待约 0.5 秒，优先直接显示详情。没有可用来源、遇到多个会话或无法识别时，只显示一次「微信 · 有新消息，点击查看」。迟到的预览不会替换它或重置时长。持续闪烁期间的多条消息可能合并。
+消息预览在新配置中默认关闭，升级时沿用已有选择。识别使用微信会话列表在内存中的局部图像。布局适配基于 Windows 微信 4.2.1.57。屏幕共享时建议关闭预览。有效预览最多等待约 0.5 秒，过期回复不会重复提醒。
 
 ### 点胶囊打开会话
 
@@ -48,9 +52,14 @@
 
 即使新消息改变了列表顺序，Smooth 也会重新查找。它最多等待 0.9 秒，连续两次找到同一个唯一匹配的未读行才会选中。不移动系统鼠标，不操作搜索框或输入框。若是普通提醒、列表已滚出可见范围、消息已读或无法唯一匹配，Smooth 只调出微信。若你已切走或提醒过期，则取消点选。
 
-识别依据是微信显示的头像和昵称图像，不涉及账号 ID。相同头像、截短的昵称、非标准布局和客户端改版都可能影响匹配。所有图像处理都在本机内存中进行。Smooth 不读取微信聊天数据库、不修改微信进程、不保存截图、不上传内容，也不把补充预览加入通知历史。Windows 原生通知由原有通知功能处理。
+识别依据是微信显示的头像和昵称图像，不涉及账号 ID。相同头像、截短的昵称、非标准布局和客户端改版都可能影响匹配。所有图像处理都在本机内存中进行。Smooth 不读取微信聊天数据库、不修改微信进程、不保存截图、不上传内容，也不把补充预览加入通知历史。Windows 的独立横幅由系统管理。若仍有两条提醒，可在 Windows 通知设置中只关闭微信的横幅。
 
 可通过 `smooth.exe --render pill-wechat preview.png zh-cn` 预览样式。实际收信时请分别测试最小化窗口和缩到托盘两种状态。
+
+<details>
+<summary>Upstream reference for the standard edition</summary>
+
+The following original overview covers the standard edition. Its download, networking, media, clipboard and notification features differ from this branch. For this build use the instructions above.
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
@@ -245,6 +254,8 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
   battery, laptop brightness, joining a Wi-Fi network.
 - Not tried at all: touch screens, input method editors, games in exclusive full screen, ARM64.
 
+</details>
+
 ## The code
 
 | | |
@@ -257,7 +268,7 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 | [`crates/shell`](crates/shell) | the program |
 
 [docs/DESIGN.md](docs/DESIGN.md) explains how it works and why. [CONTRIBUTING.md](CONTRIBUTING.md) says how to change it.
-The film and the banner above are code too: see [`film`](film).
+The film and upstream banner are generated in [`film`](film).
 
 ## Licence
 

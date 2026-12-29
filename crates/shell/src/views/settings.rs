@@ -1,6 +1,7 @@
 //! Settings. Each page is a list of rows; every change applies at once.
 use super::bar::{limit, utc};
 use super::welcome::mark;
+use crate::privacy;
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::*;
@@ -41,9 +42,12 @@ pub fn draw(ui: &mut Ui, p: Page) {
     top.cut_left(8.0);
     mark(ui, top.cut_left(22.0).center(20.0, 20.0));
     top.cut_left(10.0);
-    ui.text(smooth_core::APP, top, 15.0, 600, c.text);
+    ui.text(if privacy::ENABLED { "Smooth Privacy" } else { smooth_core::APP }, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
     for x in Page::ALL {
+        if !privacy::allow_panel(&What::Settings(x)) {
+            continue;
+        }
         let r = nav.cut_top(40.0).inset(0.0, 1.5);
         let on = x == p;
         let (gl, name) = page(x);
@@ -262,7 +266,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
+            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray && (!privacy::ENABLED || i.local())) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
@@ -291,66 +295,93 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Home => {
             l.section(tr("What the pill opens"));
-            l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
+            if !privacy::ENABLED {
+                l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
+            }
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
-            l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
+            if !privacy::ENABLED {
+                l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
+            }
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
-            l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
+            if !privacy::ENABLED {
+                l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
+            }
             l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
         Page::Search => {
             l.section(tr("Search"));
-            l.pick(
-                tr("Search the web with"),
-                "",
-                picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
-            );
+            if !privacy::ENABLED {
+                l.pick(
+                    tr("Search the web with"),
+                    "",
+                    picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
+                );
+            }
             l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
             l.section(tr("Start"));
-            l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
+            if !privacy::ENABLED {
+                l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
+            }
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
             l.section(tr("Good to know"));
-            l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
+            if privacy::ENABLED {
+                l.note(tr("Search stays on this PC. Web search, weather, subscriptions and update checks are off."));
+            } else {
+                l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
+            }
         }
         Page::Alerts => {
             l.section(tr("Notifications"));
-            l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
+            l.toggle(tr("Do not disturb"), if privacy::ENABLED { "" } else { tr("New ones wait quietly in the home panel") }, cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
             l.toggle(tr("WeChat"), tr("Alert when the window or tray icon flashes"), cfg.alerts.wechat, |c| c.alerts.wechat ^= true);
             l.toggle(tr("WeChat message previews"), tr("Read the avatar, name and snippet locally from the chat list"), cfg.alerts.wechat_preview, |c| c.alerts.wechat_preview ^= true);
-            l.toggle(tr("WeChat tray previews"), tr("Photo, name and unread count. A popup may appear briefly."), cfg.alerts.wechat_tray_preview, |c| c.alerts.wechat_tray_preview ^= true);
+            if !privacy::ENABLED {
+                l.toggle(tr("WeChat tray previews"), "", cfg.alerts.wechat_tray_preview, |c| c.alerts.wechat_tray_preview ^= true);
+            }
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
-            l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
-            l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
-            l.section("T3 Code");
-            l.pick(
-                tr("Agents"),
-                if st.found.t3.is_some() { tr("The pill tells, a click opens the thread") } else { tr("T3 Code is not on this computer") },
-                picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
-            );
-            l.section(tr("From other programs"));
+            if !privacy::ENABLED {
+                l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
+                l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+                l.section("T3 Code");
+                l.pick(
+                    tr("Agents"),
+                    if st.found.t3.is_some() { tr("The pill tells, a click opens the thread") } else { tr("T3 Code is not on this computer") },
+                    picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
+                );
+            }
+            if privacy::ENABLED {
+                l.note(tr("For minimized WeChat, Smooth shows a simple alert without opening the tray popup."));
+            } else {
+                l.section(tr("From other programs"));
+            }
             for id in &cfg.alerts.muted {
                 let k = id.clone();
                 l.button(&st.app_name(id), tr("Muted"), tr("Unmute"), Act::Set(Rc::new(move |c| c.alerts.muted.retain(|x| *x != k))));
             }
-            if st.notes_denied {
+            if !privacy::ENABLED && st.notes_denied {
                 l.button(tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"), tr("Open settings"), Act::Url("ms-settings:privacy-notifications".into()));
             }
-            l.button(tr("Windows shows its own banners too"), tr("You can switch them off there"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
+            let banners = if privacy::ENABLED { tr("If a second banner appears, turn off banners for WeChat only.") } else { tr("You can switch them off there") };
+            l.button(tr("Windows shows its own banners too"), banners, tr("Open settings"), Act::Url("ms-settings:notifications".into()));
         }
         Page::Keys => {
             l.section(tr("Taken over from Windows"));
-            l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+N, Win+B, Win+S"), cfg.general.win_key, |c| c.general.win_key ^= true);
+            l.toggle(tr("Windows key"), if privacy::ENABLED { "Win, Win+1–9, Win+A, Win+B, Win+S" } else { tr("Start, Win+1–9, Win+A, Win+N, Win+B, Win+S") }, cfg.general.win_key, |c| {
+                c.general.win_key ^= true
+            });
             l.toggle("Alt+Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
             l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
-            l.toggle(
-                "Win+V",
-                if cfg.feeds.clipboard { tr("What you copied, with pictures and a search") } else { tr("Needs “Remember what I copy”, under Privacy") },
-                cfg.general.clips_key,
-                |c| c.general.clips_key ^= true,
-            );
+            if !privacy::ENABLED {
+                l.toggle(
+                    "Win+V",
+                    if cfg.feeds.clipboard { tr("What you copied, with pictures and a search") } else { tr("Needs “Remember what I copy”, under Privacy") },
+                    cfg.general.clips_key,
+                    |c| c.general.clips_key ^= true,
+                );
+            }
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
@@ -365,6 +396,9 @@ fn rows(l: &mut List, p: Page) {
                 ("Ctrl + ↵", tr("Open a result as administrator")),
                 ("Esc", tr("Close")),
             ] {
+                if privacy::ENABLED && matches!(k, "Win + N" | "Win + V") {
+                    continue;
+                }
                 if let Some(q) = l.row(t, "", 190.0) {
                     let w = l.ui.p.measure(k, 12.5, 600) + 20.0;
                     let r = rect(q.right() - w, q.cy() - 13.0, w, 26.0);
@@ -463,6 +497,22 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }
+        Page::Privacy if privacy::ENABLED => {
+            l.section(tr("Privacy edition"));
+            l.note(tr("Search stays on this PC. Web search, weather, subscriptions and update checks are off."));
+            l.note(tr("Clipboard history, screen time, media tracking and AI account checks are off."));
+            l.section(tr("WeChat"));
+            l.note(tr("Alerts use window and tray flashes. Smooth does not read Windows notifications."));
+            l.note(tr("For minimized WeChat, Smooth shows a simple alert without opening the tray popup."));
+            l.button(
+                tr("WeChat message previews"),
+                if cfg.alerts.wechat_preview { tr("Read the avatar, name and snippet locally from the chat list") } else { tr("Off") },
+                tr("Settings"),
+                Act::Open(What::Settings(Page::Alerts)),
+            );
+            l.section(tr("Your data"));
+            l.button("Smooth / Privacy", "config.toml", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
+        }
         Page::Privacy => {
             l.section(tr("What stays here"));
             l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
@@ -474,18 +524,23 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::About => {
             l.section(smooth_core::APP);
-            let u = &st.update;
-            let title = format!("{} {}", tr("Version"), Version::own());
-            let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
-            match (&u.stage, u.newer()) {
-                (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
-                (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
-                (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
-                (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
-                (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
-                (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
+            if privacy::ENABLED {
+                let _ = l.row(&format!("{} {}", tr("Version"), Version::own()), tr("Privacy edition"), 0.0);
             }
-            l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+            if !privacy::ENABLED {
+                let u = &st.update;
+                let title = format!("{} {}", tr("Version"), Version::own());
+                let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
+                match (&u.stage, u.newer()) {
+                    (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Fetching the new version"), 0.0)),
+                    (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
+                    (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
+                    (Stage::Failed(e), _) => l.button(&title, e, tr("Look again"), Act::LookForUpdate),
+                    (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
+                    (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
+                }
+                l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+            }
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }

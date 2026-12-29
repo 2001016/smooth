@@ -94,6 +94,9 @@ impl App {
         self.keep_as(k, None);
     }
     fn keep_as(&mut self, k: StashKind, p: Option<Picture>) {
+        if crate::privacy::ENABLED {
+            return;
+        }
         let gone = self.st.stash.push(k, util::now(), p);
         self.forget_pictures(gone);
     }

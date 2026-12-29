@@ -9,16 +9,37 @@ use std::path::Path;
 /// replace with the next save, so a file that is busy is tried again, and one that is not proper
 /// text is copied to `.bad` first.
 pub fn read(path: &Path) -> Option<String> {
+    read_text(path, true)
+}
+
+/// Import settings from another profile without making a copy, moving a
+/// busy file or treating malformed bytes as the user's preferences.
+pub fn read_only(path: &Path) -> Option<String> {
+    read_text(path, false)
+}
+
+fn read_text(path: &Path, backup: bool) -> Option<String> {
     for wait in [0, 50, 150, 400, 900] {
         std::thread::sleep(std::time::Duration::from_millis(wait));
         match std::fs::read(path) {
             Ok(b) => {
                 if let Some(b) = b.strip_prefix(&[0xff, 0xfe]) {
                     // What Notepad calls Unicode.
-                    return Some(String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()));
+                    let (chunks, tail) = b.as_chunks::<2>();
+                    let wide: Vec<_> = chunks.iter().map(|c| u16::from_le_bytes(*c)).collect();
+                    return if backup {
+                        Some(String::from_utf16_lossy(&wide))
+                    } else if tail.is_empty() {
+                        String::from_utf16(&wide).ok()
+                    } else {
+                        None
+                    };
                 }
                 let b = b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&b);
                 if std::str::from_utf8(b).is_err() {
+                    if !backup {
+                        return None;
+                    }
                     let _ = std::fs::copy(path, path.with_extension("bad"));
                 }
                 return Some(String::from_utf8_lossy(b).into_owned());
@@ -27,7 +48,9 @@ pub fn read(path: &Path) -> Option<String> {
             Err(_) => {}
         }
     }
-    let _ = std::fs::rename(path, path.with_extension("bad"));
+    if backup {
+        let _ = std::fs::rename(path, path.with_extension("bad"));
+    }
     None
 }
 

@@ -69,6 +69,7 @@ pub fn draw(ui: &mut Ui) {
     let pic = rect(me.x, me.cy() - 15.0, 30.0, 30.0);
     ui.p.fill(pic, 15.0, c.accent);
     let name = if st.user.is_empty() { &st.cfg.general.name } else { &st.user };
+    let name = if crate::privacy::ENABLED && name.is_empty() { "Smooth Privacy" } else { name };
     let initial: String = name.chars().next().unwrap_or('S').to_uppercase().collect();
     ui.center(&initial, pic, 13.5, 600, c.on_accent);
     ui.text(name, rect(pic.right() + 10.0, me.y, me.w - 40.0, me.h), 13.0, 600, c.text);

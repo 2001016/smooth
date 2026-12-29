@@ -78,7 +78,7 @@ pub fn installed() -> Vec<App> {
                 let mut a = App { id: take(id), name: take(name), target: get(&PKEY_Link_TargetParsingPath), ..Default::default() };
                 if a.id.contains('!') {
                     a.place = get(&PACKAGE_PLACE);
-                    a.remove = removable(get(&PACKAGE_NAME));
+                    a.remove = if cfg!(feature = "privacy") { Remove::List } else { removable(get(&PACKAGE_NAME)) };
                 }
                 out.push((a, !get(&PKEY_Link_Arguments).is_empty()));
             }
@@ -91,12 +91,16 @@ pub fn installed() -> Vec<App> {
         let t = a.target.to_lowercase();
         !(t.starts_with("http") || a.id.starts_with("http") || [".url", ".chm", ".txt", ".pdf", ".html", ".htm", ".rtf"].iter().any(|e| t.ends_with(e)))
     });
-    let entries = Entries::new(entries());
+    // The privacy edition sends explicit uninstall requests to Windows
+    // Settings. It doesn't need a copy of every uninstall command.
+    let entries = Entries::new(if cfg!(feature = "privacy") { vec![] } else { entries() });
     let windows = std::env::var("SystemRoot").unwrap_or_default().to_lowercase() + "\\";
     for a in v.iter_mut().filter(|a| !a.id.contains('!')) {
         // What only starts a part of Windows can still have been installed.
         let own = a.target.get(1..3) == Some(":\\") && !a.target.to_lowercase().starts_with(&windows);
         a.remove = match (a.id.strip_prefix(STEAM), entries.find(&a.name, if own { &a.target } else { "" })) {
+            _ if cfg!(feature = "privacy") && own => Remove::List,
+            _ if cfg!(feature = "privacy") => Remove::No,
             (Some(n), _) => Remove::Steam(n.into()),
             (_, Some(e)) => Remove::Entry(e.clone()),
             _ if own => Remove::List,
@@ -209,6 +213,9 @@ pub fn uninstall(r: &Remove) -> std::result::Result<bool, String> {
 
 const STEAM: &str = "steam://rungameid/";
 fn steam_libs() -> Vec<PathBuf> {
+    if cfg!(feature = "privacy") {
+        return Vec::new();
+    }
     use smooth_core::feeds::vdf;
     let Some(root) = reg_text(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath") else { return vec![] };
     let mut libs = vec![PathBuf::from(&root)];
@@ -579,7 +586,7 @@ pub fn watch(post: Post<()>) {
             sources.extend(Source::dir(&dir, false));
         }
         const PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
-        for (root, path) in [(HKEY_CURRENT_USER, PACKAGES)].into_iter().chain(LISTS) {
+        for (root, path) in [(HKEY_CURRENT_USER, PACKAGES)].into_iter().chain(LISTS.into_iter().filter(|_| !cfg!(feature = "privacy"))) {
             sources.extend(Source::reg(root, path));
         }
         wait_loop(sources, None, post);
@@ -589,6 +596,12 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "privacy")]
+    #[test]
+    fn privacy_skips_both_the_steam_library_and_its_watchers() {
+        assert!(steam().is_empty());
+        assert!(steam_dirs().is_empty());
+    }
     #[test]
     fn portable_programs_are_direct_nonrecursive_and_unique() {
         let dir = std::env::temp_dir().join(format!("smooth-portable-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

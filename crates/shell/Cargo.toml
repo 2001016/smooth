@@ -11,6 +11,11 @@ license.workspace = true
 name = "smooth"
 path = "src/main.rs"
 
+[features]
+# This branch builds the privacy edition unless explicitly compiled otherwise.
+default = ["privacy"]
+privacy = ["smooth-platform/privacy"]
+
 [dependencies]
 smooth-core.workspace = true
 smooth-motion.workspace = true

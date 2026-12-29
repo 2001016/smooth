@@ -49,11 +49,17 @@ pub fn clean_beside(exe: &Path) {
 /// GitHub shows a private repository only to those who have signed in, and `gh` has, if it is there.
 /// Smooth itself never sees a password or a token.
 fn gh(args: &[&str]) -> Option<Vec<u8>> {
+    if crate::privacy::ENABLED {
+        return None;
+    }
     let out = Command::new("gh").arg("api").args(args).stdin(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).output().ok()?;
     out.status.success().then_some(out.stdout)
 }
 
 pub fn look(link: &Link) {
+    if crate::privacy::ENABLED {
+        return;
+    }
     let link = link.clone();
     thread("update", move || {
         let path = format!("repos/{REPO}/releases/latest");
@@ -70,6 +76,9 @@ pub fn look(link: &Link) {
 
 /// Fetch it and put it in place. When that has worked, this program only has to end.
 pub fn fetch(link: &Link, r: Release, trial: bool) {
+    if crate::privacy::ENABLED {
+        return;
+    }
     let link = link.clone();
     thread("update", move || {
         let done = bytes(&link, &r).and_then(|b| replace(&exe(), &b, &r, trial));

@@ -85,12 +85,21 @@ unsafe fn copy(g: HGLOBAL) -> Option<Vec<u8>> {
 }
 
 pub fn read(owner: isize) -> Option<Clip> {
+    // The only paste target in this edition is a text field. Keep the
+    // password-manager exclusions, without decoding images or file lists.
+    if cfg!(feature = "privacy") {
+        let _open = Open::new(owner)?;
+        return read_open();
+    }
     read_changed(owner, &mut 0)
 }
 
 /// Several notifications may refer to the same clipboard contents. Check while
 /// open, before copying or decoding a potentially large bitmap. Zero is unknown.
 pub fn read_changed(owner: isize, last: &mut u32) -> Option<Clip> {
+    if cfg!(feature = "privacy") {
+        return None;
+    }
     unsafe {
         let _open = Open::new(owner)?;
         let sequence = GetClipboardSequenceNumber();
@@ -115,12 +124,15 @@ fn read_open() -> Option<Clip> {
         if has(history) && bytes(history).is_some_and(|b| b.first() == Some(&0)) {
             return None;
         }
-        if has(CF_HDROP.0 as u32) {
+        if !cfg!(feature = "privacy") && has(CF_HDROP.0 as u32) {
             let d = HDROP(GetClipboardData(CF_HDROP.0 as u32).ok()?.0);
             return Some(Clip::Files(dropped(d))).filter(|c| *c != Clip::Files(vec![]));
         }
         if has(CF_UNICODETEXT.0 as u32) {
             return text_in(HGLOBAL(GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?.0)).map(Clip::Text);
+        }
+        if cfg!(feature = "privacy") {
+            return None;
         }
         // The usual bitmap knows nothing of transparency.
         let png = RegisterClipboardFormatW(PNG);

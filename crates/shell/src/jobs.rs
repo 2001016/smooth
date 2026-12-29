@@ -288,6 +288,9 @@ pub fn describe(link: &Link, exe: String) {
     });
 }
 pub fn recent(link: &Link) {
+    if crate::privacy::ENABLED {
+        return;
+    }
     let link = link.clone();
     thread("recent", move || link.send(Msg::Recent(os::apps::recent(32))));
 }
@@ -323,6 +326,9 @@ pub fn files(link: &Link, query: String) {
 }
 
 pub fn weather(link: &Link, t: &Town) {
+    if crate::privacy::ENABLED {
+        return;
+    }
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={:.3}&longitude={:.3}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7",
         t.lat, t.lon
@@ -331,6 +337,9 @@ pub fn weather(link: &Link, t: &Town) {
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
+    if crate::privacy::ENABLED {
+        return;
+    }
     // It knows `zh`, but not `zh-tw`.
     let lang = smooth_core::i18n::language_code().split('-').next().unwrap_or("en");
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
@@ -339,6 +348,9 @@ pub fn towns(link: &Link, name: &str) {
 }
 /// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy.
 pub fn calendars(link: &Link, urls: Vec<String>) {
+    if crate::privacy::ENABLED {
+        return;
+    }
     let link = link.clone();
     thread("calendars", move || {
         let today = Date::of(os::util::local_now());
@@ -364,7 +376,7 @@ fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 pub fn github(link: &Link, user: &str) {
-    if user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+    if crate::privacy::ENABLED || user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return;
     }
     let url = format!("https://github.com/users/{user}/contributions");
@@ -404,6 +416,9 @@ fn t3_files() -> Option<Vec<PathBuf>> {
     Some(v)
 }
 pub fn agents(link: &Link) {
+    if crate::privacy::ENABLED {
+        return;
+    }
     let link = link.clone();
     thread("agents", move || {
         let rows = os::agents::root().and_then(|r| os::agents::read(&r));
@@ -412,6 +427,9 @@ pub fn agents(link: &Link) {
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
 pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
+    if crate::privacy::ENABLED {
+        return;
+    }
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {
         let f = claude_file();

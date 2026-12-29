@@ -108,6 +108,10 @@ pub enum Island {
 }
 
 impl Island {
+    pub fn local(self) -> bool {
+        !matches!(self, Self::Ai | Self::Github | Self::ScreenTime)
+    }
+
     pub const ALL: &'static [Island] = &[
         Island::Status,
         Island::Pill,
@@ -269,8 +273,7 @@ pub struct Alerts {
     pub wechat: bool,
     /// Read a newly badged row of the WeChat list. Explicit opt-in, even on upgrades.
     pub wechat_preview: bool,
-    /// Ask Weixin for its own unread popup while the main window is closed to
-    /// the tray or minimized. It can appear briefly, so opt in separately.
+    /// Only use an already visible unread popup. Never ask the client to create one.
     pub wechat_tray_preview: bool,
     pub codes: bool,
     pub seconds: u32,
@@ -451,6 +454,25 @@ impl Config {
         c.repair();
         c
     }
+    /// Applied on load and after every settings edit. A legacy toggle must not
+    /// start a service or preserve a private subscription in the new profile.
+    pub fn restrict_to_local(&mut self) {
+        self.general.clips_key = false;
+        self.general.updates = false;
+        self.home.notifications = false;
+        self.home.stash = false;
+        self.home.media = false;
+        self.search.recent = false;
+        self.alerts.codes = false;
+        self.alerts.shots = false;
+        self.alerts.agents = Agents::Off;
+        self.alerts.wechat_tray_preview = false;
+        self.weather.town = None;
+        self.feeds = Feeds { clipboard: false, ..Feeds::default() };
+        self.ai = Ai { claude: false, t3: false, codex: false, warn: false, ..Ai::default() };
+        self.bar.order.retain(|i| i.local());
+    }
+
     /// Does anything need the notifications of other programs? If not, nobody reads them.
     pub fn reads_notifications(&self) -> bool {
         self.home.notifications || self.alerts.in_pill || self.alerts.codes
@@ -492,6 +514,44 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn privacy_survives_legacy_settings_and_preserves_local_search_and_wechat() {
+        let mut c = Config::parse(
+            r#"
+            [search]
+            project_roots = ['D:\Projects']
+            recent = true
+            [alerts]
+            wechat_preview = true
+            wechat_tray_preview = true
+            agents = "all"
+            [ai]
+            sources = ["https://example.invalid/key"]
+            accounts = { private = "bar" }
+            [feeds]
+            github = "private"
+            calendars = ["https://example.invalid/secret.ics"]
+            [bar]
+            order = ["ai", "github", "screen-time", "apps", "pill", "status"]
+        "#,
+        );
+        c.restrict_to_local();
+        assert!(!c.general.updates && !c.general.clips_key && !c.feeds.clipboard && !c.search.recent);
+        assert!(!c.alerts.shots && !c.alerts.codes && !c.home.stash && !c.home.notifications && !c.home.media);
+        assert!(c.alerts.wechat && c.alerts.in_pill && c.alerts.wechat_preview);
+        assert!(!c.alerts.wechat_tray_preview);
+        assert!(c.search.files && c.search.project_roots == [r"D:\Projects"]);
+        assert_eq!(c.bar.order, [Island::Apps, Island::Pill, Island::Status]);
+        assert!(!c.ai.codex && !c.ai.claude && !c.ai.t3 && c.ai.sources.is_empty() && c.ai.accounts.is_empty());
+        assert!(c.feeds.calendars.is_empty() && c.feeds.github.is_empty() && c.alerts.agents == Agents::Off);
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(!text.contains("private") && !text.contains("example.invalid"));
+        let mut next = Config::parse(&text);
+        next.general.updates = true;
+        next.alerts.wechat_tray_preview = true;
+        next.restrict_to_local();
+        assert_eq!(next, c);
+    }
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

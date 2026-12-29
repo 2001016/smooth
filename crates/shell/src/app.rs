@@ -3,6 +3,7 @@
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
+use crate::privacy;
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
 use crate::update::Answer;
@@ -140,14 +141,14 @@ struct Passing {
 
 pub struct Services {
     pub audio: Sender<audio::Cmd>,
-    pub media: Sender<media::Cmd>,
+    pub media: Option<Sender<media::Cmd>>,
     pub net: Sender<net::Cmd>,
     /// While something needs them.
     pub notes: Option<Sender<notify::Cmd>>,
     pub light: Sender<power::Cmd>,
     pub power: Sender<power::Pick>,
     pub stats: Sender<StatsAsk>,
-    pub clips: Sender<()>,
+    pub clips: Option<Sender<()>>,
     pub loader: Loader,
 }
 impl Services {
@@ -273,7 +274,7 @@ fn power_source_changed(before: Option<power::Battery>, after: Option<power::Bat
 impl App {
     pub fn new(run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
-        let cfg = Config::load(&file("config.toml"));
+        let cfg = privacy::load();
         let look = util::system_look();
         win::register()?;
         let host = win::host()?;
@@ -281,23 +282,26 @@ impl App {
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
-        st.user = util::user_name();
+
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
-        st.stash = store::load(&file("stash.json"));
-        st.screen = store::load(&file("screen.json"));
+        if !privacy::ENABLED {
+            st.user = util::user_name();
+            st.stash = store::load(&file("stash.json"));
+            st.screen = store::load(&file("screen.json"));
+            st.claude_ready = crate::install::claude_ready();
+        }
         st.battery = power::battery();
-        st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
-            media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
+            media: (!privacy::ENABLED).then(|| media::start(link.post(Msg::Track), link.post(Msg::Players))),
             net: net::start(link.post(Msg::Net)),
-            notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
+            notes: privacy::notifications(&st.cfg).then(|| notify::start(link.post(Msg::Notes))),
             light: power::brightness(link.post(Msg::Screens)),
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
-            clips: jobs::clips(&link),
+            clips: (!privacy::ENABLED).then(|| jobs::clips(&link)),
             loader: Loader::new(&link),
         };
         let mut a = App {
@@ -361,7 +365,7 @@ impl App {
             apps_at: None,
             projects_at: None,
             apps_again: vec![],
-            memory: store::load(&crate::update::memory_file()),
+            memory: if privacy::ENABLED { Memory::default() } else { store::load(&crate::update::memory_file()) },
             pins_were: vec![],
             quit: false,
         };
@@ -378,7 +382,9 @@ impl App {
         a.take_over();
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
-        os::privacy::watch(a.link.post(Msg::InUse));
+        if !privacy::ENABLED {
+            os::privacy::watch(a.link.post(Msg::InUse));
+        }
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         a.refresh_apps();
         a.refresh_projects();
@@ -399,6 +405,10 @@ impl App {
 
     /// Do this at `when`; an earlier appointment is kept.
     pub fn at(&mut self, t: Tick, when: Instant) {
+        // Applies to startup, resume, settings changes and self-rescheduling alike.
+        if !privacy::allow_tick(t) {
+            return;
+        }
         match self.timers.iter_mut().find(|x| x.0 == t) {
             Some(x) => x.1 = x.1.min(when),
             None => self.timers.push((t, when)),
@@ -578,6 +588,9 @@ impl App {
     }
 
     fn tick(&mut self, t: Tick) {
+        if !privacy::allow_tick(t) {
+            return;
+        }
         match t {
             Tick::Minute => {
                 self.st.now = util::local_now();
@@ -787,7 +800,9 @@ impl App {
             Ev::Shell(code, h) => self.shell(code, h),
             Ev::Clipboard => {
                 if self.st.cfg.feeds.clipboard {
-                    let _ = self.to.clips.send(());
+                    if let Some(to) = &self.to.clips {
+                        let _ = to.send(());
+                    }
                 }
             }
             Ev::Settings(what) => {
@@ -966,7 +981,9 @@ impl App {
             }
             self.dirty |= topic::APPS;
         }
-        self.used.0 = self.st.owner.get(&h).cloned().unwrap_or_default();
+        if !privacy::ENABLED {
+            self.used.0 = self.st.owner.get(&h).cloned().unwrap_or_default();
+        }
     }
 
     pub fn message(&mut self, m: Msg) {
@@ -1296,7 +1313,9 @@ impl App {
             self.screens.push(Overlay::new(&self.gfx, &self.st, &m)?);
         }
         for s in &self.screens {
-            crate::drop::accept(s.input);
+            if !privacy::ENABLED {
+                crate::drop::accept(s.input);
+            }
         }
         self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
         self.st.main = self.st.monitor;
@@ -1396,6 +1415,7 @@ impl App {
             self.after(Tick::Cover, 500);
             // Better before there is a tray host of ours in between, but not at any price.
             taskbar::finish(Duration::from_millis(300));
+            tray::wechat_pill(self.st.cfg.alerts.wechat && self.st.cfg.alerts.in_pill);
             tray::start(self.link.post(Msg::Tray));
         } else if on {
             tray::stop();
@@ -1540,9 +1560,9 @@ impl App {
                 covered.push(s.m.id);
             }
         }
-        let front_is_game = !covered.is_empty() && {
+        let front_is_game = self.st.cfg.games.step_aside && !covered.is_empty() && {
             let exe = self.st.wins.iter().find(|w| w.hwnd == front).map(|w| w.exe.to_lowercase()).unwrap_or_default();
-            let known = exe.contains("\\steamapps\\common\\") || self.st.cfg.games.exes.iter().any(|e| exe.ends_with(&e.to_lowercase())) || wins::listed_game(&exe);
+            let known = exe.contains("\\steamapps\\common\\") || self.st.cfg.games.exes.iter().any(|e| exe.ends_with(&e.to_lowercase())) || (!privacy::ENABLED && wins::listed_game(&exe));
             wins::fullscreen(front).is_some() && known || wins::game_running()
         };
         let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
@@ -1664,6 +1684,9 @@ impl App {
     }
     /// Give the time since the last look to the app that was in front, unless nobody was there.
     fn screen_time(&mut self) {
+        if privacy::ENABLED {
+            return;
+        }
         let now = util::now();
         let secs = now - self.used.1;
         self.used.1 = now;
@@ -1697,6 +1720,9 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        if !privacy::allow_panel(&what) {
+            return;
+        }
         self.clear_tray_menu();
         self.close_menu();
         self.cancel(Tick::Unhover);
@@ -1763,6 +1789,9 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        if !privacy::allow_panel(&what) {
+            return;
+        }
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
@@ -1822,7 +1851,7 @@ impl App {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
-                self.st.claude_ready = crate::install::claude_ready();
+                self.st.claude_ready = !privacy::ENABLED && crate::install::claude_ready();
             }
             _ => {}
         }
@@ -2080,7 +2109,7 @@ impl App {
         let pid = source.pid;
         let until = Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         let mut toast = Toast::wechat(pid, id, until);
-        // Never keep requesting popups during a continuous tray blink.
+        // Follow changed rows only while we have a visible list preview.
         self.wechat_follow = card.as_ref().is_some_and(|c| !c.tray).then_some(pid);
         if let Some(card) = card {
             toast.show_card(source, card);
@@ -2177,6 +2206,8 @@ impl App {
                 self.st.tray = v;
                 self.dirty |= topic::TRAY;
             }
+            tray::Event::WeChat(hwnd) => self.wechat_signal(hwnd, None),
+            tray::Event::Balloon { .. } if privacy::ENABLED => {}
             tray::Event::Balloon { hwnd, title, body } => {
                 let exe = self.st.tray.iter().find(|i| i.hwnd == hwnd).and_then(|i| util::process_path(tray::owner_pid(i))).unwrap_or_default();
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
@@ -2248,6 +2279,9 @@ impl App {
                 self.st.timer = Some(Timer { total: t.total, ends: Instant::now() + left, paused: t.paused.then_some(left), focus: t.focus });
             }
         }
+        if privacy::ENABLED {
+            return;
+        }
         let was = self.memory.clone();
         let own = Version::own();
         let news = self.memory.begin(own);
@@ -2275,6 +2309,9 @@ impl App {
         }
     }
     pub fn look_for_update(&mut self) {
+        if privacy::ENABLED {
+            return;
+        }
         if !self.st.update.busy() {
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
@@ -2335,6 +2372,9 @@ impl App {
         let was = self.st.cfg.clone();
         f(&mut self.st.cfg);
         self.st.cfg.repair();
+        if privacy::ENABLED {
+            self.st.cfg.restrict_to_local();
+        }
         let now = self.st.cfg.clone();
         if was == now {
             return;
@@ -2371,6 +2411,7 @@ impl App {
             self.drop_shot();
         }
         if was.alerts != now.alerts {
+            tray::wechat_pill(!self.run.trial && now.general.replace_taskbar && now.alerts.wechat && now.alerts.in_pill);
             self.wechat_selection = None;
             self.wechat_pending = None;
             self.wechat_follow = None;
@@ -2396,8 +2437,8 @@ impl App {
             self.st.events.clear();
             self.later(Tick::Calendars, 0);
         }
-        if now.reads_notifications() != self.to.notes.is_some() {
-            self.to.notes = now.reads_notifications().then(|| notify::start(self.link.post(Msg::Notes)));
+        if privacy::notifications(&now) != self.to.notes.is_some() {
+            self.to.notes = privacy::notifications(&now).then(|| notify::start(self.link.post(Msg::Notes)));
             self.st.notes.clear();
             self.st.notes_denied = false;
         }
@@ -2442,10 +2483,10 @@ impl App {
         if u.own {
             ok &= store::save(&file("events.json"), &st.own).is_ok();
         }
-        if u.stash {
+        if !privacy::ENABLED && u.stash {
             ok &= store::save(&file("stash.json"), &st.stash).is_ok();
         }
-        if u.screen {
+        if !privacy::ENABLED && u.screen {
             ok &= store::save(&file("screen.json"), &st.screen).is_ok();
         }
         if !ok {

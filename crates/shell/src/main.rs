@@ -11,6 +11,7 @@ mod jobs;
 mod layout;
 mod overlay;
 mod pick;
+mod privacy;
 mod render;
 mod search;
 mod state;
@@ -65,7 +66,7 @@ fn main() {
         }
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
-        "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
+        "--handover" if !privacy::ENABLED => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
         "--restore" => taskbar::restore(),
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
@@ -75,9 +76,25 @@ fn main() {
         }
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),
-        "--claude-statusline" => install::claude_line(),
-        "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
-        "--help" | "-h" | "/?" => println!("{HELP}"),
+        "--init-privacy" if privacy::ENABLED => {
+            // Import once without starting the desktop, subscribing to events
+            // or showing the user's paths or account details on the console.
+            let path = util::data_dir().join("config.toml");
+            if matches!(path.try_exists(), Ok(false)) {
+                privacy::load();
+            }
+            if !path.is_file() {
+                std::process::exit(1);
+            }
+        }
+        "--claude-statusline" if !privacy::ENABLED => install::claude_line(),
+        "--version" => println!("{} {}{}", smooth_core::APP, env!("CARGO_PKG_VERSION"), if privacy::ENABLED { " (Privacy)" } else { "" }),
+        "--help" | "-h" | "/?" => {
+            println!("{HELP}");
+            if privacy::ENABLED {
+                println!("  --init-privacy  create a separate profile once, without starting the shell");
+            }
+        }
         other => {
             eprintln!("unknown option: {other}\n{HELP}");
             std::process::exit(2);
@@ -105,6 +122,10 @@ fn run(trial: bool) {
     }
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
+        if privacy::ENABLED {
+            // No error text, filenames or stack trace in the data directory.
+            return;
+        }
         let text = format!("{} {}\n{p}\n{}\n", smooth_core::APP, env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
         let _ = std::fs::write(util::data_dir().join("crash.txt"), text);
         before(p);

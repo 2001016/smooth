@@ -37,6 +37,10 @@ fn status(code: u32) -> HRESULT {
 
 /// Not more than about `limit` bytes. `so_far` hears how many there are.
 pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+    // Refuse before parsing, DNS resolution or creation of a WinHTTP session.
+    if cfg!(feature = "privacy") {
+        return Err(windows::Win32::Foundation::E_ACCESSDENIED.into());
+    }
     unsafe {
         let wide: Vec<u16> = url.encode_utf16().collect();
         // A length of 0 tells WinHTTP to look for a terminating NUL, which wide does not have.
@@ -114,6 +118,13 @@ mod tests {
     fn paths_stay_and_fragments_go() {
         assert_eq!(path("/a/b?x=1#frag"), "/a/b?x=1");
         assert_eq!(path(":443/cal.ics#top"), "/cal.ics");
+    }
+    #[cfg(feature = "privacy")]
+    #[test]
+    fn privacy_never_opens_an_http_session() {
+        let e = fetch("https://example.invalid/private", 64, |_| panic!("unexpected transfer")).unwrap_err();
+        assert_eq!(e.code(), windows::Win32::Foundation::E_ACCESSDENIED);
+        assert!(!missing(&e));
     }
     #[test]
     fn only_https_is_fetched() {

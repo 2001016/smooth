@@ -111,11 +111,11 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         let s = calc::show(x);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
-    let words: Vec<&str> = q.split_whitespace().collect();
     if let Some(s) = quickadd::timer(q) {
         v.push(hit(&format!("{} {}", tr("Timer"), smooth_core::i18n::exact(s)), "", IconRef::Glyph(g::TIMER), tr("Command"), Act::Timer(s), 990));
     }
-    if let Some((name, url)) = search::shortcut(q) {
+    if let Some((name, url)) = (!crate::privacy::ENABLED).then(|| search::shortcut(q)).flatten() {
+        let words: Vec<&str> = q.split_whitespace().collect();
         v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
     }
     for a in &st.apps {
@@ -148,7 +148,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Weather", g::SUN, Act::Open(What::Weather)),
     ];
     for (name, glyph, act) in commands {
-        if name == "Weather" && st.weather.is_none() {
+        if matches!(&act, Act::Open(p) if !crate::privacy::allow_panel(p)) || (name == "Weather" && st.weather.is_none()) {
             continue;
         }
         if let Some(s) = command_score(q, tr(name), name, &act) {
@@ -168,11 +168,13 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             }
         }
     }
-    if let Some(u) = search::as_url(q) {
-        v.push(hit(q, tr("Open in the browser"), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(u), 940));
+    if !crate::privacy::ENABLED {
+        if let Some(u) = search::as_url(q) {
+            v.push(hit(q, tr("Open in the browser"), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(u), 940));
+        }
+        let e = st.cfg.search.engine;
+        v.push(hit(q, &tr("Search with {}").replace("{}", e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40));
     }
-    let e = st.cfg.search.engine;
-    v.push(hit(q, &tr("Search with {}").replace("{}", e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40));
     if st.cfg.search.files && matches!(st.scope, Scope::All | Scope::Folders | Scope::Files) {
         let mut seen = std::collections::HashSet::new();
         if st.scope == Scope::All {
@@ -284,10 +286,16 @@ mod tests {
         assert_eq!(first("timer 10"), "Timer 10m");
         assert_eq!(first("таймер 10"), "Timer 10m");
         assert_eq!(first("таймер 1ч 30м"), "Timer 1h 30m");
-        assert_eq!(first("yt lofi beats"), "YouTube: lofi beats");
-        assert_eq!(first("rust-lang.org"), "rust-lang.org");
         assert_eq!(first("shut"), "Shut down");
-        assert_eq!(first("how tall is the eiffel tower"), "how tall is the eiffel tower");
+        if crate::privacy::ENABLED {
+            assert!(results(&st, "yt lofi beats").is_empty());
+            assert!(results(&st, "rust-lang.org").is_empty());
+            assert!(results(&st, "how tall is the eiffel tower").is_empty());
+        } else {
+            assert_eq!(first("yt lofi beats"), "YouTube: lofi beats");
+            assert_eq!(first("rust-lang.org"), "rust-lang.org");
+            assert_eq!(first("how tall is the eiffel tower"), "how tall is the eiffel tower");
+        }
         assert!(results(&st, "  ").is_empty());
     }
     #[test]
@@ -335,6 +343,43 @@ mod tests {
         let missing: Vec<_> = all.iter().filter(|t| !smooth_core::i18n::known(t)).collect();
         assert!(missing.is_empty(), "{missing:?}");
     }
+    #[cfg(feature = "privacy")]
+    #[test]
+    fn private_search_finds_local_project_names_but_not_history_or_file_contents() {
+        use smooth_platform::files::projects;
+        // The normal Windows temp folder is under hidden AppData, which
+        // the project walker deliberately does not enter.
+        let base = std::env::current_dir().unwrap().join(format!("smooth-project-{}-{}", std::process::id(), smooth_platform::util::now()));
+        let project = "2026-12-5 青云山铜矿项目";
+        let sub = base.join(project);
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("report.txt"), "body-canary").unwrap();
+        let mut st = state();
+        st.cfg.search.project_roots = vec![base.to_string_lossy().into_owned()];
+        st.cfg.restrict_to_local();
+        st.projects = projects::collect(&st.cfg.search.project_roots);
+        st.recent.push(("history-canary.xlsx".into(), "history-canary.xlsx".into()));
+        std::fs::remove_file(sub.join("report.txt")).unwrap();
+        std::fs::remove_dir(sub).unwrap();
+        std::fs::remove_dir(base).unwrap();
+        assert_eq!(st.projects.len(), 1);
+        for input in ["青云山铜矿项目", "云山铜矿", "qystkxm", "QYSTKXM"] {
+            assert_eq!(results(&st, input).first().map(|h| h.title.as_str()), Some(project), "{input}");
+        }
+        for input in ["history-canary", "body-canary"] {
+            assert!(results(&st, input).is_empty());
+        }
+    }
+    #[cfg(feature = "privacy")]
+    #[test]
+    fn private_search_never_offers_a_browser_for_queries_or_shortcuts() {
+        for text in ["local project", "gh private project", "maps sensitive place", "yt test", "wiki test", "https://example.org", "example.org"] {
+            assert!(!results(&state(), text).iter().any(|h| matches!(&h.act, Act::Url(u) if u.starts_with("http"))), "{text}");
+        }
+    }
+
+    #[cfg(not(feature = "privacy"))]
     #[test]
     fn the_web_is_always_an_option() {
         assert!(results(&state(), "zzzz").iter().any(|h| matches!(&h.act, Act::Url(u) if u.contains("zzzz"))));

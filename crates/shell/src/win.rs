@@ -300,9 +300,9 @@ pub fn register() -> Result<()> {
     }
 }
 
-/// Instances with different data are different programs.
+/// Match guard::name across editions even though their settings are separate.
 fn home() -> HSTRING {
-    smooth_platform::util::data_dir().as_os_str().into()
+    smooth_platform::util::original_data_dir().as_os_str().into()
 }
 /// The window that hears about the system. Never shown.
 pub fn host() -> Result<isize> {
@@ -314,7 +314,9 @@ pub fn host() -> Result<isize> {
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
         // Another instance may run without our rights, or with more.
         let _ = ChangeWindowMessageFilterEx(h, call_message(), MSGFLT_ALLOW, None);
-        smooth_platform::clipboard::watch(id(h));
+        if !crate::privacy::ENABLED {
+            smooth_platform::clipboard::watch(id(h));
+        }
         Ok(id(h))
     }
 }

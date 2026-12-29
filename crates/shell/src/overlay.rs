@@ -935,7 +935,9 @@ impl Drop for Overlay {
         self.thumbs.clear();
         self.strip = None;
         crate::uia::forget(self.input);
-        crate::drop::refuse(self.input);
+        if !crate::privacy::ENABLED {
+            crate::drop::refuse(self.input);
+        }
         win::destroy(self.input);
         win::destroy(self.show);
     }

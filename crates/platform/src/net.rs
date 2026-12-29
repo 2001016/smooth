@@ -78,7 +78,9 @@ fn status(n: &mut Net) {
     let Ok(p) = NetworkInformation::GetInternetConnectionProfile() else { return };
     n.online = p.GetNetworkConnectivityLevel().is_ok_and(|l| l == NetworkConnectivityLevel::InternetAccess);
     n.wireless = p.IsWlanConnectionProfile().unwrap_or(false);
-    n.name = p.ProfileName().map(|s| s.to_string()).unwrap_or_default();
+    // Keep the signal indicator. Nearby names are only needed when the
+    // user deliberately opens the Wi-Fi chooser.
+    n.name = if cfg!(feature = "privacy") { smooth_core::i18n::tr("Connected").into() } else { p.ProfileName().map(|s| s.to_string()).unwrap_or_default() };
     n.bars = p.GetSignalBars().and_then(|b| b.Value()).unwrap_or(4).min(4);
 }
 

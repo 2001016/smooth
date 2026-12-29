@@ -1,11 +1,12 @@
 //! Notification-area icons. Programs send them to whatever window is called `Shell_TrayWnd`;
-//! this one stands in front of Explorer's, keeps a copy, and passes every message on.
+//! this one stands in front of Explorer's, mirrors icons and passes updates on.
+//! A WeChat balloon can be displayed by the pill instead of Explorer.
 use crate::image::{self, Pixels};
 use crate::util::{hwnd, id, text};
 use crate::Post;
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -80,6 +81,8 @@ fn pin_key(r: &Request, by_guid: bool) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Icons(Vec<Icon>),
+    /// The owner only. No sender, title or text from a legacy WeChat balloon.
+    WeChat(isize),
     /// An old-style balloon: icon owner, title, text.
     Balloon {
         hwnd: isize,
@@ -123,9 +126,9 @@ fn parse(b: &[u8]) -> Option<Request> {
         tip: s(N + 24, 128),
         state: u(N + 280).unwrap_or(0),
         mask: u(N + 284).unwrap_or(0),
-        info: s(N + 288, 256),
+        info: if cfg!(feature = "privacy") { String::new() } else { s(N + 288, 256) },
         version: u(N + 800).unwrap_or(0),
-        title: s(N + 804, 64),
+        title: if cfg!(feature = "privacy") { String::new() } else { s(N + 804, 64) },
         guid: b.get(N + 936..N + 952).map_or(0, |x| u128::from_le_bytes(x.try_into().unwrap())),
     })
 }
@@ -138,50 +141,6 @@ struct Clicked {
     place: RECT,
 }
 static CLICKED: Mutex<Option<Clicked>> = Mutex::new(None);
-
-// Weixin asks the tray host for the hovered icon's bounds before displaying
-// its own unread list. A request is short-lived and never replaces a click.
-static HOVER: Mutex<Option<(Clicked, std::time::Instant)>> = Mutex::new(None);
-
-pub(crate) struct Hover<'a> {
-    icon: &'a Icon,
-    pid: u32,
-    point: WPARAM,
-}
-
-impl Hover<'_> {
-    fn send(&self, event: u32) -> bool {
-        let icon = self.icon;
-        let msg = LPARAM(((icon.uid << 16) | event) as isize);
-        owner_pid(icon) == self.pid && unsafe { PostMessageW(Some(hwnd(icon.hwnd)), icon.callback, self.point, msg) }.is_ok()
-    }
-}
-
-impl Drop for Hover<'_> {
-    fn drop(&mut self) {
-        HOVER.lock().unwrap().take();
-        self.send(NIN_POPUPCLOSE);
-    }
-}
-
-/// A v4 tray hover only. No click, pointer movement, foreground grant or window operation.
-pub(crate) fn unread_popup(icon: &Icon, pid: u32, until: std::time::Instant) -> Option<Hover<'_>> {
-    if icon.callback < WM_USER || icon.version != NOTIFYICON_VERSION_4 || icon.uid != 0 || icon.hidden || !icon.pin_key.eq_ignore_ascii_case("app:weixin:0") {
-        return None;
-    }
-    let mut at = POINT::default();
-    unsafe { GetCursorPos(&mut at) }.ok()?;
-    let place = RECT { left: at.x - 14, right: at.x + 14, top: at.y - 13, bottom: at.y + 13 };
-    {
-        let mut hover = HOVER.lock().unwrap();
-        if hover.is_some() || std::time::Instant::now() >= until {
-            return None;
-        }
-        *hover = Some((Clicked { hwnd: icon.hwnd, uid: icon.uid, guid: icon.guid, place }, until));
-    }
-    let guard = Hover { icon, pid, point: WPARAM(((at.y as u16 as usize) << 16) | at.x as u16 as usize) };
-    (guard.send(WM_MOUSEMOVE) && guard.send(NIN_POPUPOPEN)).then_some(guard)
-}
 
 /// A program asks where its icon is (`Shell_NotifyIconGetRect`), often to put a menu there. It asks
 /// twice, for the corner and for the size. Explorer would name a place on its hidden taskbar.
@@ -323,6 +282,31 @@ struct Host {
 }
 thread_local!(static HOST: RefCell<Option<Host>> = const { RefCell::new(None) });
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
+static WECHAT_PILL: AtomicBool = AtomicBool::new(false);
+
+/// Only applies while Smooth owns the tray. No system notification settings
+/// are changed. If the pill is disabled, Explorer handles the original balloon.
+pub fn wechat_pill(on: bool) {
+    WECHAT_PILL.store(cfg!(feature = "privacy") && on, Relaxed);
+}
+
+/// Preserve the icon, callback, GUID, version and tooltip. For a non-empty
+/// WeChat balloon only, pass Explorer the same update without the balloon.
+/// Check the sender by its owning executable, never by the notification text.
+fn icon_without_balloon(bytes: &[u8], r: &Request, enabled: bool, is_wechat: impl FnOnce(isize) -> bool) -> Option<Vec<u8>> {
+    const FLAGS: usize = 8 + 12;
+    const INFO: usize = 8 + 288;
+    const TITLE: usize = 8 + 804;
+    if !enabled || r.what > MODIFY || r.flags & NIF_INFO.0 == 0 || bytes.len() != 8 + 956 || bytes[INFO..INFO + 2] == [0, 0] || !is_wechat(r.hwnd) {
+        return None;
+    }
+    let mut clean = vec![0; bytes.len()];
+    clean[..INFO].copy_from_slice(&bytes[..INFO]);
+    clean[INFO + 512..TITLE].copy_from_slice(&bytes[INFO + 512..TITLE]);
+    clean[TITLE + 128..].copy_from_slice(&bytes[TITLE + 128..]);
+    clean[FLAGS..FLAGS + 4].copy_from_slice(&(r.flags & !NIF_INFO.0).to_le_bytes());
+    Some(clean)
+}
 
 fn explorer() -> Option<HWND> {
     crate::taskbar::explorer_bars().into_iter().next()
@@ -472,19 +456,25 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let c = &*(l.0 as *const COPYDATASTRUCT);
                 if c.dwData == 3 && !c.lpData.is_null() {
                     let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
-                    if let Some(at) = HOVER.lock().unwrap().as_ref().filter(|(_, until)| std::time::Instant::now() < *until).and_then(|(i, _)| whereabouts(bytes, i)) {
-                        return LRESULT(at);
-                    }
                     if let Some(at) = CLICKED.lock().unwrap().as_ref().and_then(|i| whereabouts(bytes, i)) {
                         return LRESULT(at);
                     }
                 }
-                let through = if c.dwData == 0 { forward_appbar(w, c) } else { forward(m, w, l) };
+                if c.dwData == 0 {
+                    return forward_appbar(w, c);
+                }
                 if c.dwData != 1 || c.lpData.is_null() {
-                    return through;
+                    return forward(m, w, l);
                 }
                 let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
-                let Some(r) = parse(bytes) else { return through };
+                let Some(r) = parse(bytes) else { return forward(m, w, l) };
+                let mut clean = icon_without_balloon(bytes, &r, WECHAT_PILL.load(Relaxed), |h| crate::util::process_path(window_pid(h)).is_some_and(|p| smooth_core::wechat::executable(&p)));
+                let through = if let Some(data) = &mut clean {
+                    let icon = COPYDATASTRUCT { dwData: c.dwData, cbData: c.cbData, lpData: data.as_mut_ptr().cast() };
+                    forward(m, w, LPARAM(&icon as *const _ as isize))
+                } else {
+                    forward(m, w, l)
+                };
                 let mut ok = through;
                 let mut events = vec![];
                 HOST.with_borrow_mut(|host| {
@@ -498,7 +488,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         }
                         None => ok = LRESULT(0),
                     }
-                    if r.what <= MODIFY && r.flags & NIF_INFO.0 != 0 && !r.info.is_empty() {
+                    if clean.is_some() {
+                        events.push((host.post.clone(), Event::WeChat(r.hwnd)));
+                    } else if !cfg!(feature = "privacy") && r.what <= MODIFY && r.flags & NIF_INFO.0 != 0 && !r.info.is_empty() {
                         events.push((host.post.clone(), Event::Balloon { hwnd: r.hwnd, title: r.title.clone(), body: r.info.clone() }));
                     }
                 });
@@ -581,6 +573,7 @@ pub fn start(post: Post<Event>) {
     });
 }
 pub fn stop() {
+    wechat_pill(false);
     let h = WINDOW.load(Relaxed);
     if h != 0 {
         unsafe {
@@ -609,11 +602,6 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
     unsafe {
         if i.callback == 0 || !IsWindow(Some(hwnd(i.hwnd))).as_bool() {
             return;
-        }
-        if let Some((hover, until)) = HOVER.lock().unwrap().as_mut() {
-            if i.matches(hover.guid, hover.hwnd, hover.uid) {
-                *until = std::time::Instant::now();
-            }
         }
         *CLICKED.lock().unwrap() = Some(Clicked { hwnd: i.hwnd, uid: i.uid, guid: i.guid, place });
         let mut pid = 0;
@@ -664,6 +652,45 @@ pub fn double_click_time() -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wechat_balloon_only_forwards_its_icon_to_explorer() {
+        let flags = NIF_INFO.0 | NIF_TIP.0 | NIF_MESSAGE.0 | NIF_GUID.0;
+        for what in [ADD, MODIFY] {
+            let mut raw = wire(what, 3, flags, "icon");
+            raw[8 + 288] = b'A';
+            raw[8 + 804] = b'B';
+            raw[8 + 800] = 4;
+            raw[8 + 936] = 23;
+            let req = parse(&raw).unwrap();
+            if cfg!(feature = "privacy") {
+                assert!(req.info.is_empty() && req.title.is_empty());
+            } else {
+                assert_eq!((req.info.as_str(), req.title.as_str()), ("A", "B"));
+            }
+            let forwarded = icon_without_balloon(&raw, &req, true, |w| w == -256).unwrap();
+            let mut expected = wire(what, 3, flags & !NIF_INFO.0, "icon");
+            expected[8 + 800] = 4;
+            expected[8 + 936] = 23;
+            assert_eq!(forwarded, expected);
+            assert_eq!(raw[8 + 288], b'A');
+        }
+    }
+
+    #[test]
+    fn unrelated_disabled_empty_or_unrecognized_balloons_pass_through() {
+        let mut raw = wire(MODIFY, 7, NIF_INFO.0, "WeChat");
+        let req = parse(&raw).unwrap();
+        assert!(icon_without_balloon(&raw, &req, true, |_| panic!()).is_none());
+        raw[8 + 288] = b'X';
+        assert!(icon_without_balloon(&raw, &req, false, |_| panic!()).is_none());
+        assert!(icon_without_balloon(&raw, &req, true, |_| false).is_none());
+        assert!(icon_without_balloon(&raw[..40], &req, true, |_| panic!()).is_none());
+        assert!(icon_without_balloon(&raw, &Request { what: DELETE, ..req }, true, |_| panic!()).is_none());
+        let req = parse(&wire(MODIFY, 7, NIF_TIP.0, "WeChat")).unwrap();
+        assert!(icon_without_balloon(&raw, &req, true, |_| panic!()).is_none());
+    }
+
     #[test]
     fn registering_version_four_refreshes_the_callback_without_triggering_a_blink() {
         let mut list = vec![Icon { hwnd: -256, uid: 0, ..Default::default() }];

@@ -5,7 +5,7 @@ use super::{main_title, row::distance, strip, Card, Source};
 use crate::{image::Pixels, tray, util, wins};
 use smooth_core::wechat::PREVIEW_WAIT;
 use std::sync::Weak;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -109,34 +109,19 @@ fn read(h: HWND, pid: u32, dark: bool) -> Option<Card> {
     card(&pixels, dpi, dark)
 }
 
-/// Only request a new popup for this one burst. Release its anchor as soon
-/// as the row is ready. No repaint or restore operation on the main window.
+/// An existing user-opened reminder is the only eligible source. Observing
+/// a blink must never simulate a hover, open a window or move the pointer.
 pub(super) fn request(source: Source, icon: &tray::Icon, when: Instant, live: Weak<()>, dark: bool) -> Option<Card> {
     let pid = source.pid;
-    let until = when + PREVIEW_WAIT - Duration::from_millis(30);
-    let valid = || Instant::now() < until && live.strong_count() != 0 && wins::pid(util::hwnd(wins::foreground())) != pid && source.is_tray();
-    if !valid() || source.hwnd != icon.hwnd || !util::process_path(pid).is_some_and(|p| smooth_core::wechat::executable(&p)) || !background(pid) || visible_popup(pid).is_some() {
+    let valid = || when.elapsed() < PREVIEW_WAIT && live.strong_count() != 0 && wins::pid(util::hwnd(wins::foreground())) != pid && source.is_tray();
+    if !valid() || source.hwnd != icon.hwnd || !util::process_path(pid).is_some_and(|p| smooth_core::wechat::executable(&p)) || !background(pid) {
         return None;
     }
-    let hover = tray::unread_popup(icon, pid, until)?;
-    while valid() {
-        std::thread::sleep(Duration::from_millis(16));
-        let Some(h) = visible_popup(pid) else { continue };
-        // Let Qt finish replacing the contents of a reused popup.
-        std::thread::sleep(Duration::from_millis(42));
-        if !valid() || visible_popup(pid) != Some(h) {
-            break;
-        }
-        if let Some(card) = read(h, pid, dark) {
-            drop(hover);
-            return (valid() && background(pid)).then_some(card);
-        }
-    }
-    None
+    let h = visible_popup(pid)?;
+    let card = read(h, pid, dark)?;
+    (valid() && visible_popup(pid) == Some(h) && background(pid)).then_some(card)
 }
 
-// Layout in 96-dpi units for a single unread conversation. Keep the original
-// red count (including 99+) and glyphs, without interpreting them as text.
 fn card(p: &Pixels, dpi: u32, dark: bool) -> Option<Card> {
     if !(96..=384).contains(&dpi) || p.w != unit(256, dpi) || p.h != unit(80, dpi) || p.bgra.len() != (p.w * p.h * 4) as usize {
         return None;

@@ -40,6 +40,8 @@ impl App {
         }
         match a {
             Act::None | Act::Slide(_) => {}
+            Act::Agent(_) | Act::Claude(_) | Act::Town(_) | Act::Update | Act::LookForUpdate if crate::privacy::ENABLED => {}
+            Act::Url(ref u) if crate::privacy::ENABLED && crate::privacy::web_url(u) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
                 if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
@@ -148,7 +150,9 @@ impl App {
                         self.dirty |= topic::MEDIA;
                     }
                 }
-                let _ = self.to.media.send(c);
+                if let Some(to) = &self.to.media {
+                    let _ = to.send(c);
+                }
             }
             Act::Timer(s) => self.timer(s, false),
             Act::Focus => self.timer(self.st.cfg.home.focus_minutes * 60, true),
