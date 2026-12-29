@@ -131,6 +131,10 @@ mod tests {
         st.tray.push(icon);
         let shown = islands(&st, &sh, &mut ctx, None);
         assert!(shown.iter().any(|(i, r)| *i == Island::Tray && r.w > 0.0));
+        for size in [16.0, 24.0, 28.0] {
+            st.cfg.bar.tray_icon_size = size;
+            assert_eq!(islands(&st, &sh, &mut ctx, None), shown);
+        }
         st.tray[0].hidden = true;
         assert_eq!(islands(&st, &sh, &mut ctx, None), original);
         st.tray[0].hidden = false;

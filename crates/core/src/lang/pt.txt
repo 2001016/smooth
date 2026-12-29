@@ -242,6 +242,7 @@ About = Sobre
 Clock and status = Relógio e status
 Pin icons = Fixar ícones
 Tray icons = Ícones da bandeja
+Tray icon size = Tamanho dos ícones da bandeja
 Show on the bar = Mostrar na barra
 No tray icons = Nenhum ícone na bandeja
 Pill = Pílula

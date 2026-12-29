@@ -238,6 +238,7 @@ About = Info
 Clock and status = Orologio e stato
 Pin icons = Aggancia icone
 Tray icons = Icone area di notifica
+Tray icon size = Dimensione delle icone di notifica
 Show on the bar = Mostra sulla barra
 No tray icons = Nessuna icona nell'area di notifica
 Pill = Pillola

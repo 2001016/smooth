@@ -199,6 +199,8 @@ pub struct Bar {
     pub reserve_space: bool,
     /// App icon size in device-independent pixels.
     pub icon_size: f32,
+    /// Pinned tray artwork only. Its slot and the quick-settings grid stay fixed.
+    pub tray_icon_size: f32,
     pub magnify: bool,
     pub middle_click_closes: bool,
     /// With several windows open, a click shows their previews instead of going to the next one.
@@ -231,6 +233,9 @@ impl Bar {
 impl Bar {
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
+    pub const TRAY_ICON_SIZE_MIN: f32 = 16.0;
+    pub const TRAY_ICON_SIZE_MAX: f32 = 28.0;
+    pub const TRAY_ICON_SIZE_DEFAULT: f32 = 24.0;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -361,6 +366,7 @@ impl Default for Bar {
             hide: Hide::Never,
             reserve_space: true,
             icon_size: 26.0,
+            tray_icon_size: Self::TRAY_ICON_SIZE_DEFAULT,
             magnify: true,
             middle_click_closes: false,
             click_shows_windows: false,
@@ -491,6 +497,8 @@ impl Config {
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        self.bar.tray_icon_size =
+            if self.bar.tray_icon_size.is_finite() { self.bar.tray_icon_size.clamp(Bar::TRAY_ICON_SIZE_MIN, Bar::TRAY_ICON_SIZE_MAX).round() } else { Bar::TRAY_ICON_SIZE_DEFAULT };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
@@ -514,6 +522,20 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pinned_tray_size_upgrades_and_round_trips_independently_of_apps() {
+        let mut c = Config::parse("[bar]\nicon_size = 32\ntray_pins = ['a', 'b', 'c']");
+        assert_eq!(c.bar.tray_icon_size, 24.0);
+        for (input, expected) in [(10.0, 16.0), (25.6, 26.0), (32.0, 28.0), (f32::NAN, 24.0)] {
+            c.bar.tray_icon_size = input;
+            c.repair();
+            c.restrict_to_local();
+            assert_eq!(c.bar.tray_icon_size, expected);
+            assert_eq!(c.bar.icon_size, 32.0);
+            assert_eq!(c.bar.tray_pins, ["a", "b", "c"]);
+            assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        }
+    }
     #[test]
     fn privacy_survives_legacy_settings_and_preserves_local_search_and_wechat() {
         let mut c = Config::parse(

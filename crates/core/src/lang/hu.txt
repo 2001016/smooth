@@ -239,6 +239,7 @@ About = Névjegy
 Clock and status = Óra és állapot
 Pin icons = Ikonok kitűzése
 Tray icons = Tálcaikonok
+Tray icon size = Tálcaikonok mérete
 Show on the bar = Megjelenítés a sávon
 No tray icons = Nincsenek tálcaikonok
 Pill = Pirula

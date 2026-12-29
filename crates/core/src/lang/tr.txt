@@ -241,6 +241,7 @@ About = Hakkında
 Clock and status = Saat ve durum
 Pin icons = Simgeleri sabitle
 Tray icons = Tepsi simgeleri
+Tray icon size = Tepsi simgesi boyutu
 Show on the bar = Çubukta göster
 No tray icons = Tepsi simgesi yok
 Pill = Kapsül

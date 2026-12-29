@@ -131,6 +131,14 @@ impl List<'_, '_, '_> {
     fn pick(&mut self, title: &str, sub: &str, items: &[Pick]) {
         self.choose(title, sub, &items.iter().map(|(l, on, f)| (l.to_string(), *on, Act::Set(f.clone()))).collect::<Vec<_>>());
     }
+    fn icon_size(&mut self, label: &str, size: f32, min: f32, max: f32, slide: Slide) {
+        if let Some(q) = self.row(label, "", 250.0) {
+            let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+            self.ui.slider(slider, (size - min) / (max - min), None, label, slide);
+            let color = self.ui.c.text;
+            self.ui.right(&format!("{} px", size as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+        }
+    }
     fn choose(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)]) {
         let w = items.iter().map(|i| self.ui.p.measure(&i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
         let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.62);
@@ -266,6 +274,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+            l.icon_size(tr("Tray icon size"), cfg.bar.tray_icon_size, Bar::TRAY_ICON_SIZE_MIN, Bar::TRAY_ICON_SIZE_MAX, Slide::TrayIconSize);
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray && (!privacy::ENABLED || i.local())) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
@@ -278,14 +287,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Click shows an app's windows"), tr("With several windows open, a click shows their previews instead of going to the next one"), cfg.bar.click_shows_windows, |c| {
                 c.bar.click_shows_windows ^= true
             });
-            if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
-                let size = cfg.bar.icon_size;
-                let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
-                let range = Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN;
-                l.ui.slider(slider, (size - Bar::ICON_SIZE_MIN) / range, None, tr("App icon size"), Slide::IconSize);
-                let color = l.ui.c.text;
-                l.ui.right(&format!("{} px", size as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
-            }
+            l.icon_size(tr("App icon size"), cfg.bar.icon_size, Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX, Slide::IconSize);
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {

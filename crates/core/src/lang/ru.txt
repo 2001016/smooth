@@ -238,6 +238,7 @@ About = О программе
 Clock and status = Часы и состояние
 Pin icons = Закрепить значки
 Tray icons = Значки трея
+Tray icon size = Размер значков в трее
 Show on the bar = Показывать на панели
 No tray icons = Нет значков трея
 Pill = Капсула

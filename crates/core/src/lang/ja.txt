@@ -241,6 +241,7 @@ About = Smoothについて
 Clock and status = 時計と状態
 Pin icons = アイコンを固定
 Tray icons = トレイアイコン
+Tray icon size = トレイアイコンのサイズ
 Show on the bar = バーに表示
 No tray icons = トレイアイコンはありません
 Pill = ピル
