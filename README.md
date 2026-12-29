@@ -2,6 +2,8 @@
 
 本分支默认编译 Windows 隐私增强版，保留微信灵动岛、Win 键项目搜索、拼音、多窗口点选和胶囊拖动。查看[中文使用与隐私说明](docs/PRIVACY.zh-CN.md)，其中包含配置迁移、微信重复横幅处理和验证方法。
 
+**维护分支**　[2001016/smooth · feat/project-tools](https://github.com/2001016/smooth/tree/feat/project-tools) 独立维护。Git 仅跟踪个人仓库中的同名分支。默认构建关闭联网更新。仅在仓库所有者明确指定来源和版本后，才手动引入原项目的改动。以下贡献链接用于标明来源。
+
 **确认版本**　运行 `smooth.exe --version` 应显示 `Smooth 0.6.0 (Privacy)`。上游 Releases 提供的是上游版本。请使用本分支构建的程序。不要同时运行两个版本。
 
 - 微信通过窗口闪烁和托盘图标变化提醒。主窗口可识别且已开启预览时，保留头像、摘要与点击定位。收起到托盘时显示简短提醒，不再模拟悬停来唤出微信浮窗。
@@ -178,7 +180,7 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+Build `smooth.exe` from the [personal project-tools branch](https://github.com/2001016/smooth/tree/feat/project-tools) using `cargo build --locked --release -p smooth-shell`. The executable has three common launch modes.
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
@@ -222,7 +224,7 @@ else talks to the network only once you switch it on:
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
+| New versions | Disabled in this privacy build. Only a separately enabled compatibility build checks the [personal release feed](https://github.com/2001016/smooth/releases). |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
