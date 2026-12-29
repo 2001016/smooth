@@ -321,7 +321,11 @@ fn rows(l: &mut List, p: Page) {
                     picks!(cfg.search.engine, search.engine; "Google" => Engine::Google, "DuckDuckGo" => Engine::DuckDuckGo, "Bing" => Engine::Bing, "Brave" => Engine::Brave),
                 );
             }
-            l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
+            l.toggle(tr("Find files"), "", cfg.search.files, |c| c.search.files ^= true);
+            if cfg.search.files {
+                let info = if cfg.search.global_files { tr("Names only. The index stays in memory.") } else { tr("Uses the index Windows already keeps") };
+                l.toggle(tr("Search all local drives"), info, cfg.search.global_files, |c| c.search.global_files ^= true);
+            }
             l.section(tr("Start"));
             if !privacy::ENABLED {
                 l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);

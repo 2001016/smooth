@@ -25,6 +25,28 @@
 
 预览识别沿用 Windows 微信 4.2.1.57 的标准布局。它不访问聊天数据库，不注入微信进程，不保存预览图或上传内容。新配置默认关闭消息预览。旧配置中已开启的「微信消息预览」会保留。「微信托盘预览」始终关闭。共享屏幕前可关闭消息预览以隐藏摘要。
 
+## Win 键全局搜索
+
+按 Win，直接输入文件或文件夹的名称。用 Ctrl + Tab 切换分类，或点「文件」「文件夹」缩小范围。方向键选择结果，Page Up / Page Down 翻页，Enter 打开，Ctrl + Enter 在资源管理器中定位。
+
+| 想找的内容 | 输入示例 |
+| --- | --- |
+| 完整文件名，也可省略后缀 | `调研笔记.txt` 或 `调研笔记` |
+| 名称中的一段文字，支持单字 | `研笔` 或 `记` |
+| 名称同时含有几个词，顺序不限 | `笔记 调研` |
+| 指定扩展名 | `*.txt` 或 `调研 *.txt` |
+| 中文拼音首字母，至少三个字符 | `dybj` |
+| 限定到本地目录及其子目录 | `D:\资料\调研` |
+
+匹配忽略大小写。完整名称和不带后缀的准确匹配排在普通包含匹配前面。不同路径的同名文件分别列出。全局搜索先比较各盘的匹配结果，再选出最多 160 个文件和 96 个文件夹。关键词很宽泛时，可以加上目录、另一段文件名或后缀。
+
+「设置 → 开始和搜索 → 搜索所有本地磁盘」默认开启，原来已关闭「搜索文件」的配置继续生效。
+
+- **首次搜索。** 每次启动 Smooth 后，第一次在「全部」「文件」或「文件夹」输入时，才会在后台为本地固定磁盘建立索引。优先处理桌面、文档、下载和已配置的项目目录。显示「正在搜索文件…」期间会逐步补充结果，无需重新打字。后续按目录变化更新。
+- **检索范围。** 搜索普通文件和文件夹的名称，包括 Windows 没有编入索引的目录。跳过无权枚举的目录、隐藏和系统项、Windows 系统目录、AppData、点号开头的目录、重解析点、离线项和云端占位符。不扫描网络盘和标为可移动的盘。
+- **隐私。** 索引使用名称、目录关系、属性和修改时间，只存于内存。不会为匹配读取正文、给文档生成缩略图、保存查询记录或上传名称。隐私版按扩展名显示文件类型图标。主动打开文件后，由关联应用处理。
+- **关闭。** 关闭「搜索所有本地磁盘」会释放全盘索引，通用文件查询改用 Windows 现有索引，需要至少两个字符。关闭「搜索文件」会同时停用通用文件查询和项目目录搜索。
+
 ## 项目和应用搜索
 
 按 Win 后输入项目名称、局部名称或拼音首字母。`qystkxm`、`QYSTKXM` 和「云山铜矿」均可匹配「2026-12-5 青云山铜矿项目」。不同目录的同名项目分别展示。按 Ctrl + Tab 切换分类，按 Enter 打开，Ctrl + Enter 可以定位文件或目录。桌面直接保存的便携 EXE 仍可忽略大小写搜索。
@@ -34,10 +56,11 @@
 ```toml
 [search]
 files = true
+global_files = true
 project_roots = ['D:\Projects']
 ```
 
-项目目录扫描只收集本地普通文件夹名称和路径，结果保留在内存中。跳过隐藏、系统、链接、离线及云端占位目录，最多 12 层、30,000 个目录。应用与窗口搜索依赖本地开始菜单、桌面便携程序、固定应用、正在运行的窗口标题和进程路径。通用文件搜索向 Windows 已有索引查询名称。关闭「搜索文件」将同时停用项目目录和文件索引查询。
+项目目录是单独的优先匹配来源。只收集普通目录的名称与路径，保存在内存中。排除隐藏、系统、链接、离线及云端占位目录。最多 12 层、30,000 个目录，每次最多展示 80 个项目。这些限制只用于项目目录优先匹配。应用与窗口搜索继续支持开始菜单、桌面便携程序、固定应用和正在运行的窗口。
 
 ## 隐私边界
 
@@ -69,6 +92,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 .\target\release\smooth.exe --render settings-alerts alerts.png zh-cn
 .\target\release\smooth.exe --render pill-wechat wechat.png zh-cn
 .\target\release\smooth.exe --render projects projects.png zh-cn
+.\target\release\smooth.exe --render local-files local-files.png zh-cn light
+.\target\release\smooth.exe --render settings-search settings-search.png zh-cn light
 ```
 
 默认功能包含 `privacy`。`--no-default-features` 用于检查兼容构建，会恢复普通功能，不能用于交付隐私版。分享自编译文件前可用 Rust 的 `--remap-path-prefix` 清除调试和报错位置中的本机用户路径。示例图使用模拟数据，不能代替微信真实来信验收。
@@ -78,4 +103,4 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 - [配置和功能限制](../crates/shell/src/privacy.rs)与[配置清理](../crates/core/src/config.rs)
 - [HTTP 请求控制](../crates/platform/src/web.rs)与[后台任务](../crates/shell/src/jobs.rs)
 - [托盘通知转交](../crates/platform/src/tray.rs)、[微信信号合并](../crates/core/src/wechat.rs)与[本机微信预览](../crates/platform/src/wechat.rs)
-- [搜索排序](../crates/shell/src/search.rs)与[本地项目目录](../crates/platform/src/files/projects.rs)
+- [搜索排序](../crates/shell/src/search.rs)、[全局文件名索引](../crates/platform/src/files/local.rs)与[本地项目目录](../crates/platform/src/files/projects.rs)

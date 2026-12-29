@@ -467,6 +467,7 @@ pub struct State {
     pub scope: Scope,
     pub projects: Vec<smooth_platform::files::projects::Project>,
     pub indexed: Vec<smooth_platform::files::Hit>,
+    pub file_pending: bool,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -554,6 +555,7 @@ impl State {
             scope: Scope::All,
             projects: vec![],
             indexed: vec![],
+            file_pending: false,
             clips: vec![],
             sort: Sort::All,
             selected: 0,

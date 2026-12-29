@@ -288,7 +288,11 @@ impl App {
             Act::Field(f) => self.set_field(Some(f)),
             Act::Submit(f) => self.submit(f),
             Act::Scope(scope) => {
+                let files_before = crate::search::needs_files(&self.st);
                 self.st.scope = scope;
+                if crate::search::needs_files(&self.st) != files_before {
+                    self.schedule_files();
+                }
                 self.set_field(Some(Field::Search));
                 self.st.results = crate::search::results(&self.st, self.st.draft(Field::Search));
                 self.st.selected = 0;

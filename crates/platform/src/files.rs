@@ -1,4 +1,5 @@
-//! Windows Search, supplemented by folder names from explicitly configured roots.
+//! Local file names, Windows Search and explicitly configured project folders.
+pub mod local;
 pub mod projects;
 use windows::core::*;
 use windows::Storage::Search::*;

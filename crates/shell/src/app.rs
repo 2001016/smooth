@@ -150,6 +150,7 @@ pub struct Services {
     pub stats: Sender<StatsAsk>,
     pub clips: Option<Sender<()>>,
     pub loader: Loader,
+    pub files: jobs::Files,
 }
 impl Services {
     pub fn notes(&self, c: notify::Cmd) {
@@ -303,6 +304,7 @@ impl App {
             stats: jobs::stats(&link),
             clips: (!privacy::ENABLED).then(|| jobs::clips(&link)),
             loader: Loader::new(&link),
+            files: Default::default(),
         };
         let mut a = App {
             gfx,
@@ -681,9 +683,8 @@ impl App {
                 }
             }
             Tick::Files => {
-                let q = self.st.draft(Field::Search).trim().to_string();
-                if self.st.cfg.search.files && q.chars().count() >= 2 {
-                    jobs::files(&self.link, q);
+                if self.st.file_pending && self.panel() == Some(&What::Start) {
+                    self.to.files.find(&self.link, &self.st.cfg.search, self.st.draft(Field::Search).trim());
                 }
             }
             Tick::Towns => {
@@ -1162,14 +1163,17 @@ impl App {
                 self.refresh_search();
                 self.dirty |= topic::SEARCH;
             }
-            Msg::Projects(v) => {
-                st.projects = v;
-                self.refresh_search();
-                self.dirty |= topic::SEARCH;
+            Msg::Projects(roots, v) => {
+                if st.cfg.search.files && st.cfg.search.project_roots == roots {
+                    st.projects = v;
+                    self.refresh_search();
+                    self.dirty |= topic::SEARCH;
+                }
             }
-            Msg::Files(q, v) => {
-                if st.draft(Field::Search).trim() == q {
-                    st.indexed = v;
+            Msg::Files(batch) => {
+                if st.cfg.search.files && self.to.files.accepts(&batch.query) && st.draft(Field::Search).trim() == &*batch.query {
+                    st.file_pending = batch.pending;
+                    st.indexed = batch.hits;
                     self.refresh_search();
                     self.dirty |= topic::SEARCH;
                 }
@@ -1360,6 +1364,7 @@ impl App {
         self.start_over();
     }
     pub fn start_over(&mut self) {
+        self.cancel_files();
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
@@ -1439,6 +1444,20 @@ impl App {
         let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
         for s in &mut self.screens {
             s.reserve(&self.st, on);
+        }
+    }
+
+    pub fn cancel_files(&mut self) {
+        self.cancel(Tick::Files);
+        self.to.files.clear();
+        self.st.file_pending = false;
+    }
+    pub fn schedule_files(&mut self) {
+        self.cancel_files();
+        self.st.indexed.clear();
+        if crate::search::needs_files(&self.st) && self.panel() == Some(&What::Start) {
+            self.st.file_pending = true;
+            self.later(Tick::Files, 90);
         }
     }
 
@@ -1763,6 +1782,9 @@ impl App {
             }
         }
         let fresh = self.panel() != Some(&what);
+        if fresh && self.panel() == Some(&What::Start) {
+            self.cancel_files();
+        }
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
         self.passing = None;
@@ -1812,6 +1834,7 @@ impl App {
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
+                self.cancel_files();
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.st.scope = Scope::All;
@@ -1870,6 +1893,9 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if p.what == What::Start {
+            self.cancel_files();
+        }
         if p.what == What::Switcher {
             self.clear_switch();
         }
@@ -2458,6 +2484,15 @@ impl App {
             self.st.weather = None;
             self.st.towns.clear();
             self.later(Tick::Weather, 0);
+        }
+        if was.search.files != now.search.files || was.search.global_files != now.search.global_files || was.search.project_roots != now.search.project_roots {
+            self.to.files = Default::default();
+            self.st.results.clear();
+            self.st.projects.clear();
+            self.projects_at = None;
+            self.schedule_files();
+            self.refresh_projects();
+            self.refresh_search();
         }
         if was.feeds.calendars != now.feeds.calendars {
             self.st.events.clear();

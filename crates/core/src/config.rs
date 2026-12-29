@@ -264,6 +264,8 @@ pub struct SearchCfg {
     /// Optional local roots whose subfolders are searchable outside the Windows index.
     pub project_roots: Vec<String>,
     pub files: bool,
+    /// Include ordinary local names outside the Windows index, in memory only.
+    pub global_files: bool,
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
@@ -392,7 +394,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, project_roots: vec![], files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, project_roots: vec![], files: true, global_files: true, recent: true, all_apps: true }
     }
 }
 impl Default for Alerts {
@@ -603,6 +605,19 @@ mod tests {
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+
+    #[test]
+    fn all_drives_by_default_and_keep_explicit_search_preferences() {
+        let mut c = Config::parse("[search]\nproject_roots=['D:\\Projects']");
+        assert!(c.search.global_files && c.search.files);
+        c.search.global_files = false;
+        c.restrict_to_local();
+        let restored = Config::parse(&toml::to_string(&c).unwrap());
+        assert!(!restored.search.global_files && restored.search.files);
+        assert_eq!(restored.search.project_roots, [r"D:\Projects"]);
+        let off = Config::parse("[search]\nfiles=false");
+        assert!(!off.search.files);
     }
 
     #[test]

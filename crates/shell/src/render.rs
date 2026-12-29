@@ -41,7 +41,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
-        if crate::privacy::ENABLED && (name.starts_with("settings") || matches!(name, "bar" | "start" | "projects" | "pill-wechat")) {
+        if crate::privacy::ENABLED && (name.starts_with("settings") || matches!(name, "bar" | "start" | "projects" | "local-files" | "local-pending" | "pill-wechat")) {
             st.cfg.restrict_to_local();
             st.user.clear();
             st.cfg.general.name.clear();
@@ -105,6 +105,25 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "start" => What::Start,
+        "local-files" | "local-pending" => {
+            let q = "调研笔记";
+            st.drafts.insert(Field::Search, TextBox::new(q));
+            st.field = Some(Field::Search);
+            st.file_pending = name == "local-pending";
+            if !st.file_pending {
+                for (dir, name, folder) in [
+                    (r"D:\资料\现场记录", "调研笔记.txt", false),
+                    (r"C:\Users\Demo\Documents", "调研笔记.docx", false),
+                    (r"D:\归档\2026", "调研笔记.txt", false),
+                    (r"D:\资料\青云山项目", "调研笔记与附件", true),
+                    (r"D:\资料\青云山项目", "青云山调研笔记.pdf", false),
+                ] {
+                    st.indexed.push(os::files::Hit { name: name.into(), path: format!(r"{dir}\{name}"), folder });
+                }
+            }
+            st.results = crate::search::results(st, q);
+            What::Start
+        }
         "projects" => {
             let q = "青云山铜矿项目";
             st.drafts.insert(Field::Search, TextBox::new(q));

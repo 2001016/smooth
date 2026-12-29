@@ -52,8 +52,8 @@ pub enum Msg {
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
-    Files(String, Vec<os::files::Hit>),
-    Projects(Vec<os::files::projects::Project>),
+    Files(os::files::local::Batch),
+    Projects(Vec<String>, Vec<os::files::projects::Project>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
     Events(Vec<Event>),
@@ -319,28 +319,73 @@ pub fn wallpapers(link: &Link) {
 
 pub fn projects(link: &Link, roots: Vec<String>) {
     let link = link.clone();
-    thread("project names", move || link.send(Msg::Projects(os::files::projects::collect(&roots))));
+    thread("project names", move || {
+        let items = os::files::projects::collect(&roots);
+        link.send(Msg::Projects(roots, items));
+    });
 }
-static QUERY: AtomicU64 = AtomicU64::new(0);
-pub fn files(link: &Link, query: String) {
-    let link = link.clone();
-    let turn = QUERY.fetch_add(1, SeqCst) + 1;
-    thread("files", move || {
-        const MAX: usize = 40;
-        // Something else may be typed in the meantime.
-        let current = || QUERY.load(SeqCst) == turn;
-        let mut hits = os::files::search(&query, MAX).unwrap_or_default();
-        if current() {
-            link.send(Msg::Files(query.clone(), hits.clone()));
-        }
-        if hits.len() < MAX && current() {
-            let more = os::files::elsewhere(&query, MAX - hits.len());
-            if !more.is_empty() && current() {
-                hits.extend(more);
-                link.send(Msg::Files(query, hits));
+
+/// One live query. A stale response must not replace a newer search, even
+/// after closing Start and immediately entering the same text.
+#[derive(Default)]
+pub struct Files {
+    local: Option<os::files::local::Search>,
+    current: Option<Arc<str>>,
+}
+impl Files {
+    pub fn clear(&mut self) {
+        if self.current.take().is_some() {
+            if let Some(local) = &self.local {
+                local.set(None);
             }
         }
-    });
+    }
+
+    pub fn accepts(&self, token: &Arc<str>) -> bool {
+        self.current.as_ref().is_some_and(|q| Arc::ptr_eq(q, token))
+    }
+
+    pub fn find(&mut self, link: &Link, cfg: &smooth_core::config::SearchCfg, q: &str) {
+        if !cfg.files || q.is_empty() {
+            return;
+        }
+        let query: Arc<str> = q.into();
+        self.current = Some(query.clone());
+        if cfg.global_files {
+            if self.local.is_none() {
+                self.local = os::files::local::Search::start(cfg.project_roots.clone(), link.post(Msg::Files));
+            }
+            if self.local.as_ref().is_some_and(|index| index.set(Some(query.clone()))) {
+                return;
+            }
+            self.local = None;
+        }
+        // The existing Windows index remains available with all-drive search off.
+        let link = link.clone();
+        thread("files", move || {
+            let mut hits = os::files::search(&query, 40).unwrap_or_default();
+            if Arc::strong_count(&query) > 1 {
+                if !hits.is_empty() {
+                    link.send(Msg::Files(os::files::local::Batch { query: query.clone(), hits: hits.clone(), pending: true }));
+                }
+                hits.extend(os::files::elsewhere(&query, 40));
+                link.send(Msg::Files(os::files::local::Batch { query, hits, pending: false }));
+            }
+        });
+    }
+}
+
+#[test]
+fn stale_file_results_cannot_replace_a_repeated_query() {
+    let old: Arc<str> = "纪要".into();
+    let mut files = Files { current: Some(old.clone()), ..Default::default() };
+    assert!(files.accepts(&old));
+    files.clear();
+    assert!(!files.accepts(&old));
+    let latest: Arc<str> = "纪要".into();
+    files.current = Some(latest.clone());
+    assert!(!files.accepts(&old));
+    assert!(files.accepts(&latest));
 }
 
 pub fn weather(link: &Link, t: &Town) {

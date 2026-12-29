@@ -94,6 +94,11 @@ pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     h
 }
 
+pub fn needs_files(st: &State) -> bool {
+    let q = st.draft(Field::Search).trim();
+    st.cfg.search.files && matches!(st.scope, Scope::All | Scope::Folders | Scope::Files) && !q.is_empty() && (st.cfg.search.global_files || q.chars().count() >= 2)
+}
+
 fn command_score(q: &str, label: &str, english: &str, act: &Act) -> Option<i32> {
     // Session commands run immediately on Enter. Never add pronunciation aliases to them.
     let score = if matches!(act, Act::Session(_)) { search::text_score } else { search::score };
@@ -178,7 +183,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     if st.cfg.search.files && matches!(st.scope, Scope::All | Scope::Folders | Scope::Files) {
         let mut seen = std::collections::HashSet::new();
         if st.scope == Scope::All {
-            // A desktop executable can also arrive from Windows Search.
+            // A desktop executable can also arrive as a file result.
             for h in &v {
                 if let Act::Launch(id) = &h.act {
                     if id.contains(":\\") {
@@ -209,9 +214,10 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
                 }
             }
         }
+        let local = smooth_platform::files::local::Query::new(q);
         for f in &st.indexed {
-            let score = search::text_score(q, &f.name).unwrap_or(100);
-            add(f, (score / 2 + if f.folder { 105 } else { 25 }).clamp(65, 700));
+            let score = local.score(f).unwrap_or(100);
+            add(f, score);
         }
     }
     v.retain(|h| match st.scope {
@@ -231,7 +237,7 @@ pub fn scopes(st: &State) -> &'static [Scope] {
     }
 }
 fn sort(v: &mut [Hit]) {
-    // Keep project ranking and Windows modification order stable for equal file scores.
+    // Keep project ranking and modification order stable for equal file scores.
     let tie = |h: &Hit| if matches!(h.icon, IconRef::File(_)) { usize::MAX } else { h.title.len() };
     v.sort_by_key(|h| (std::cmp::Reverse(h.score), tie(h)));
 }
@@ -408,6 +414,43 @@ mod tests {
         st.scope = Scope::All;
         st.cfg.search.files = false;
         assert!(!results(&st, "青云山").iter().any(|h| matches!(h.icon, IconRef::File(_))));
+    }
+    #[test]
+    fn local_files_preserve_both_directories_and_actions() {
+        let mut st = state();
+        for (folder, name, parent) in
+            [(false, "随记草稿.docx", r"C:\Docs"), (true, "随记目录", r"D:\Notes"), (false, "随记.txt", r"D:\Notes"), (false, "随记.txt", r"C:\Docs"), (false, "随记.txt", r"c:\DOCS")]
+        {
+            st.indexed.push(smooth_platform::files::Hit { name: name.into(), path: format!(r"{parent}\{name}"), folder });
+        }
+        let all = results(&st, "随记");
+        assert_eq!(all.iter().filter(|h| h.kind == tr("Web")).count(), usize::from(!crate::privacy::ENABLED));
+        assert_eq!(all.iter().filter(|h| matches!(h.icon, IconRef::File(_))).count(), 4);
+        assert_eq!(all[0].title, "随记.txt");
+        assert_ne!(all[0].sub, all[1].sub);
+        assert!(matches!(&all[0].act, Act::Url(s) if s == r"D:\Notes\随记.txt"));
+        assert!(matches!(&all[0].more[0].2, Act::Reveal(s) if s == r"D:\Notes\随记.txt"));
+        st.scope = Scope::Files;
+        assert_eq!(results(&st, "随记").len(), 3);
+        st.scope = Scope::Folders;
+        assert_eq!(results(&st, "随记").len(), 1);
+    }
+    #[test]
+    fn file_search_works_for_a_single_character_and_obeys_preferences() {
+        let mut st = state();
+        st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new("铜"));
+        for scope in [Scope::Files, Scope::Folders, Scope::All, Scope::Windows, Scope::Apps] {
+            st.scope = scope;
+            assert_eq!(needs_files(&st), matches!(scope, Scope::Files | Scope::Folders | Scope::All));
+        }
+        st.scope = Scope::All;
+        st.cfg.search.files = false;
+        assert!(!needs_files(&st));
+        st.cfg.search.files = true;
+        st.cfg.search.global_files = false;
+        assert!(!needs_files(&st));
+        st.drafts.insert(Field::Search, smooth_core::edit::TextBox::new("铜价"));
+        assert!(needs_files(&st));
     }
     #[test]
     fn refresh_drops_uninstalled_apps_and_keeps_files() {

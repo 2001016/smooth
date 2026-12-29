@@ -306,6 +306,33 @@ fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {
         p
     }
 }
+/// File-type art for private name searches. Use a fictitious name and supplied
+/// attributes, without handing the shell a result path to read or thumbnail.
+pub fn type_icon(kind: &str) -> Option<Pixels> {
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+    use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
+    let folder = kind == "/";
+    let ext = if !folder && kind.len() <= 16 && kind.bytes().all(|c| c.is_ascii_alphanumeric()) { kind } else { "" };
+    let name = HSTRING::from(format!("item.{ext}"));
+    let attr = if folder { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+    let mut info = SHFILEINFOW::default();
+    unsafe {
+        if SHGetFileInfoW(&name, attr, Some(&mut info), size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX) == 0 || info.hIcon.is_invalid() {
+            return None;
+        }
+        let mut p = image::from_hicon(info.hIcon);
+        let _ = DestroyIcon(info.hIcon);
+        // The same type icon also appears in the large result card.
+        if let Ok(icon) = SHGetImageList::<IImageList>(SHIL_JUMBO as i32).and_then(|list| list.GetIcon(info.iIcon, ILD_TRANSPARENT.0)) {
+            let large = image::from_hicon(icon).map(image::trim);
+            let _ = DestroyIcon(icon);
+            if let Some(large) = large.filter(|v| v.w >= 48 && v.bgra.as_chunks::<4>().0.iter().any(|q| q[3] > 0)) {
+                p = Some(large.shrink(128, 128));
+            }
+        }
+        p
+    }
+}
 /// A small preview of a file: the picture itself, a page, a video frame, or else its icon.
 pub fn preview(path: &str, px: i32) -> Option<Pixels> {
     unsafe {

@@ -785,12 +785,11 @@ impl App {
     pub fn edited(&mut self, f: Field) {
         match f {
             Field::Search => {
-                self.st.indexed.clear();
                 if self.st.draft(f).trim().is_empty() {
                     self.st.scope = Scope::All;
                 }
+                self.schedule_files();
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
-                self.later(Tick::Files, 120);
                 self.dirty |= topic::SEARCH;
             }
             Field::Town => self.later(Tick::Towns, 350),

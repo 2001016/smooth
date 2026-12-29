@@ -52,7 +52,14 @@ pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
     let top = a.cut_top(48.0);
-    ui.field(top, Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
+    let prompt = if !crate::privacy::ENABLED {
+        tr("Search apps, files and the web")
+    } else if st.cfg.search.files {
+        tr("Search apps, files and folders")
+    } else {
+        tr("Apps")
+    };
+    ui.field(top, Field::Search, prompt, Some(g::SEARCH), 15.0);
     a.cut_top(12.0);
     if searching(st) {
         return results(ui, a);
@@ -138,6 +145,33 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
+fn result_icon(h: &Hit, preview: bool) -> IconRef {
+    let IconRef::File(path) = &h.icon else { return h.icon.clone() };
+    if crate::privacy::ENABLED {
+        let kind = if h.kind == tr("Folder") {
+            "/".to_string()
+        } else {
+            std::path::Path::new(&h.title).extension().and_then(|e| e.to_str()).filter(|e| e.len() <= 16 && e.bytes().all(|b| b.is_ascii_alphanumeric())).unwrap_or_default().to_ascii_lowercase()
+        };
+        IconRef::File(format!("file-type:{kind}"))
+    } else if preview {
+        IconRef::File(format!("preview:{path}"))
+    } else {
+        h.icon.clone()
+    }
+}
+
+#[cfg(all(test, feature = "privacy"))]
+#[test]
+fn privacy_file_icons_never_ask_for_the_document_or_thumbnail() {
+    for (name, folder, expected) in [("笔记.TXT", false, "txt"), ("照片.png", false, "png"), ("资料.zip", true, "/"), ("清单", false, "")] {
+        let hit = crate::search::file_hit(&smooth_platform::files::Hit { name: name.into(), path: format!(r"D:\示例\{name}"), folder });
+        for preview in [true, false] {
+            assert!(matches!(result_icon(&hit, preview), IconRef::File(key) if key == format!("file-type:{expected}")));
+        }
+    }
+}
+
 fn results(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut filters = a.cut_top(FILTERS);
@@ -191,12 +225,16 @@ fn results(ui: &mut Ui, mut a: Rect) {
         ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
     }
     a.cut_bottom(12.0);
-    let mut side = a.cut_right(a.w * 0.4);
-    a.cut_right(14.0);
+    let pending = tr("Searching files…");
     if st.results.is_empty() {
-        ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Search));
+        ui.empty(a, g::SEARCH, if st.file_pending { pending } else { tr("Nothing found") }, st.draft(Field::Search));
         return;
     }
+    if st.file_pending && foot.w > ui.p.measure(pending, 11.5, 400) + 10.0 {
+        ui.right(pending, foot, 11.5, 400, c.dim);
+    }
+    let mut side = a.cut_right(a.w * 0.4);
+    a.cut_right(14.0);
     for (i, h) in st.results.iter().enumerate().skip(first).take(ROWS) {
         let r = a.cut_top(ROW);
         let q = r.inset(0.0, 1.5);
@@ -214,7 +252,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
             _ => Act::None,
         };
         let mut r = q.inset(10.0, 0.0);
-        ui.picture(&h.icon, r.cut_left(30.0).center(28.0, 28.0));
+        ui.picture(&result_icon(h, false), r.cut_left(30.0).center(28.0, 28.0));
         r.cut_left(12.0);
         let w = ui.p.measure(h.kind, 11.5, 400) + 4.0;
         ui.right(h.kind, r.cut_right(w), 11.5, 400, c.faint);
@@ -231,10 +269,8 @@ fn results(ui: &mut Ui, mut a: Rect) {
     side = side.inset(14.0, 16.0);
     let file = matches!(h.icon, IconRef::File(_));
     let pic = side.cut_top(if file { 76.0 } else { 62.0 });
-    match &h.icon {
-        IconRef::File(p) => ui.picture(&IconRef::File(format!("preview:{p}")), pic.center(110.0, 72.0)),
-        i => ui.picture(i, pic.center(58.0, 58.0)),
-    }
+    let bounds = if file && !crate::privacy::ENABLED { pic.center(110.0, 72.0) } else { pic.center(58.0, 58.0) };
+    ui.picture(&result_icon(h, true), bounds);
     side.cut_top(10.0);
     ui.center(&h.title, side.cut_top(24.0), 16.0, 600, c.text);
     ui.center(if h.sub.is_empty() { h.kind } else { &h.sub }, side.cut_top(20.0), 12.0, 400, c.dim);
