@@ -197,6 +197,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Apps => tr("Apps"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
+        Island::Gpu => "GPU",
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
         Island::Ai => tr("AI limits"),
@@ -323,8 +324,35 @@ fn rows(l: &mut List, p: Page) {
             }
             l.toggle(tr("Find files"), "", cfg.search.files, |c| c.search.files ^= true);
             if cfg.search.files {
-                let info = if cfg.search.global_files { tr("Names only. The index stays in memory.") } else { tr("Uses the index Windows already keeps") };
+                let info = if cfg.search.global_files { tr("File and folder names only") } else { tr("Uses the index Windows already keeps") };
                 l.toggle(tr("Search all local drives"), info, cfg.search.global_files, |c| c.search.global_files ^= true);
+                if cfg.search.global_files {
+                    let note = if cfg.search.save_file_index { tr("Encrypted on this PC. Turning this off clears the saved index.") } else { tr("Names only. The index stays in memory.") };
+                    l.toggle(tr("Fast search after restart"), note, cfg.search.save_file_index, |c| c.search.save_file_index ^= true);
+                }
+            }
+            l.section(tr("Workspaces"));
+            if cfg.search.workspaces.is_empty() {
+                l.note(tr("Pin a folder from search results"));
+            }
+            for root in cfg.search.workspaces.iter().take(10) {
+                let name = std::path::Path::new(root).file_name().and_then(|s| s.to_str()).unwrap_or(root);
+                l.button(name, root, tr("Remove"), Act::PinWorkspace(root.clone()));
+            }
+            if !cfg.search.grouped_files.is_empty() {
+                l.button(tr("Forget saved groups"), tr("Paths only. Original files stay in place."), tr("Remove"), Act::Set(Rc::new(|c| c.search.grouped_files.clear())));
+            }
+            l.section(tr("Local tools"));
+            l.note(tr("Choose trusted programs only. They may save history or connect to the internet."));
+            use smooth_platform::bridge::Tool;
+            for (name, tool, b, desc) in [
+                ("Arke", Tool::Arke, &cfg.search.arke, tr("Choose arke.exe for folder searches and file location.")),
+                ("Argus", Tool::Argus, &cfg.search.argus, tr("Choose argus.exe for a shortcut on the taskbar menu.")),
+            ] {
+                l.button(name, if b.configured() { &b.path } else { desc }, tr("Choose"), Act::BindTool(tool));
+                if b.configured() {
+                    l.button("SHA-256", &b.sha256, tr("Remove"), Act::UnbindTool(tool));
+                }
             }
             l.section(tr("Start"));
             if !privacy::ENABLED {
@@ -346,6 +374,10 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("WeChat message previews"), tr("Read the avatar, name and snippet locally from the chat list"), cfg.alerts.wechat_preview, |c| c.alerts.wechat_preview ^= true);
             if !privacy::ENABLED {
                 l.toggle(tr("WeChat tray previews"), "", cfg.alerts.wechat_tray_preview, |c| c.alerts.wechat_tray_preview ^= true);
+            }
+            l.toggle(tr("Sustained load alerts"), tr("CPU, memory or disk · 10 s"), cfg.alerts.load_alerts, |c| c.alerts.load_alerts ^= true);
+            if cfg.alerts.load_alerts {
+                l.pick(tr("Alert threshold"), "", picks!(cfg.alerts.load_threshold, alerts.load_threshold; "85%" => 85, "90%" => 90, "95%" => 95));
             }
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             if !privacy::ENABLED {

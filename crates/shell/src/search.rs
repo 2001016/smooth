@@ -94,6 +94,29 @@ pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     h
 }
 
+pub fn file_hit_for(st: &State, f: &smooth_platform::files::Hit) -> Hit {
+    let mut h = file_hit(f);
+    h.more = actions(st, &f.path, f.folder);
+    h
+}
+pub fn actions(st: &State, path: &str, folder: bool) -> Vec<(char, &'static str, Act)> {
+    let mut v = file_actions(path, folder);
+    if st.cfg.search.files {
+        if folder {
+            let title = if crate::workspace::pinned(&st.cfg.search, path) { tr("Unpin workspace") } else { tr("Pin workspace") };
+            v.insert(2, (g::PIN, title, Act::PinWorkspace(path.into())));
+        } else {
+            v.insert(1, (g::PICTURE, tr("Quick preview"), Act::QuickPreview(path.into())));
+            if !st.within.is_empty() {
+                v.insert(3, (g::PIN, tr("File group"), Act::Open(What::Menu(Menu::FileGroups(path.into())))));
+            }
+        }
+    }
+    if st.cfg.search.arke.configured() {
+        v.push((g::FOLDER, tr("Locate in Arke"), Act::LocateArke(path.into())));
+    }
+    v
+}
 pub fn file_actions(path: &str, folder: bool) -> Vec<(char, &'static str, Act)> {
     let action = if folder { (g::SEARCH, tr("Search in this folder"), Act::SearchHere(path.into())) } else { (g::LOCK, tr("Check file usage"), Act::FileUsage(path.into())) };
     vec![(g::FOLDER, tr("Show in folder"), Act::Reveal(path.into())), action, (g::COPY, tr("Copy the path"), Act::Copy(path.into()))]
@@ -125,8 +148,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         }
         // The scoped backend has already ranked and limited this one directory tree.
         // No recent items, global hits, commands or app actions may slip into it.
-        let local = smooth_platform::files::local::Query::project(q, &project.root, st.file_kind);
-        return st.indexed.iter().filter(|f| local.score(f).is_some()).map(file_hit).collect();
+        return crate::workspace::results(st, &project.root, q);
     }
     if q.is_empty() {
         return vec![];
@@ -217,12 +239,22 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
                 return;
             }
             if seen.insert(file.path.to_lowercase()) {
-                let mut h = file_hit(file);
+                let mut h = file_hit_for(st, file);
                 h.score = score;
                 v.push(h);
             }
         };
         if st.scope != Scope::Files {
+            for root in &st.cfg.search.workspaces {
+                if smooth_platform::files::local::Query::project("", root, FileKind::All).empty() {
+                    continue;
+                }
+                if let Some(name) = std::path::Path::new(root).file_name().and_then(|p| p.to_str()) {
+                    if let Some(score) = search::score(q, name) {
+                        add(&smooth_platform::files::Hit { name: name.into(), path: root.clone(), folder: true }, score + 75);
+                    }
+                }
+            }
             for (folder, score) in smooth_platform::files::projects::matching(&st.projects, q) {
                 add(folder, score);
             }

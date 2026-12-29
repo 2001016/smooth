@@ -85,13 +85,45 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::File(path, folder) => {
             let mut v = vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone()))];
-            v.extend(search::file_actions(path, *folder).into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            v.extend(search::actions(st, path, *folder).into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            v
+        }
+        Menu::Workspaces => {
+            let mut v = vec![];
+            for path in st.cfg.search.workspaces.iter().take(10) {
+                if smooth_platform::files::local::Query::project("", path, FileKind::All).empty() {
+                    continue;
+                }
+                let p = std::path::Path::new(path);
+                let name = p.file_name().and_then(|s| s.to_str()).unwrap_or(path);
+                let parent = p.parent().and_then(|d| d.file_name()).and_then(|s| s.to_str()).unwrap_or("");
+                v.push(i(g::FOLDER, &format!("{name}   ·   {parent}"), Act::SearchHere(path.clone())));
+            }
+            if v.is_empty() {
+                v.push(i(QUESTION, tr("Pin a folder from search results"), Act::None));
+            }
+            v.push(None);
+            v.push(i(g::SETTINGS, tr("Manage workspaces"), Act::Open(What::Settings(Page::Search))));
+            v
+        }
+        Menu::FileGroups(path) => {
+            let old = crate::workspace::grouped(&st.cfg.search, path);
+            let mut v = vec![];
+            for group in [crate::workspace::Group::Star, crate::workspace::Group::Todo] {
+                v.push(i(if old == group.id() { g::PIN } else { g::FILE }, group.title(), Act::MarkFile(path.clone(), group.id())));
+            }
+            if old != 0 {
+                v.push(i(g::CLOSE, tr("Remove from group"), Act::MarkFile(path.clone(), 0)));
+            }
             v
         }
         Menu::Bar => {
             let mut v = vec![];
             if st.update.newer().is_some() {
                 v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
+            }
+            if st.cfg.search.argus.configured() {
+                v.push(i(g::SPEED, "Argus", Act::LaunchArgus));
             }
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),

@@ -97,6 +97,7 @@ pub enum Island {
     Apps,
     Memory,
     Cpu,
+    Gpu,
     Disk,
     Network,
     Ai,
@@ -118,6 +119,7 @@ impl Island {
         Island::Apps,
         Island::Memory,
         Island::Cpu,
+        Island::Gpu,
         Island::Disk,
         Island::Network,
         Island::Ai,
@@ -257,15 +259,33 @@ pub struct WeatherCfg {
     pub units: Units,
 }
 
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalTool {
+    pub path: String,
+    pub sha256: String,
+}
+impl LocalTool {
+    pub fn configured(&self) -> bool {
+        !self.path.is_empty() && self.sha256.len() == 64 && self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SearchCfg {
+    /// Paths are saved only through explicit workspace and file-group actions.
+    pub workspaces: Vec<String>,
+    pub grouped_files: Vec<(String, u8)>,
+    pub arke: LocalTool,
+    pub argus: LocalTool,
     pub engine: Engine,
     /// Optional local roots whose subfolders are searchable outside the Windows index.
     pub project_roots: Vec<String>,
     pub files: bool,
-    /// Include ordinary local names outside the Windows index, in memory only.
+    /// Include ordinary local names outside the Windows index.
     pub global_files: bool,
+    /// Keep encrypted, per-user name checkpoints between launches.
+    pub save_file_index: bool,
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
@@ -276,6 +296,8 @@ pub struct SearchCfg {
 pub struct Alerts {
     pub do_not_disturb: bool,
     pub in_pill: bool,
+    pub load_alerts: bool,
+    pub load_threshold: u8,
     /// Fall back to window and tray flashes when WeChat sends no Windows notification.
     pub wechat: bool,
     /// Read a newly badged row of the WeChat list. Explicit opt-in, even on upgrades.
@@ -392,14 +414,45 @@ impl Default for WeatherCfg {
         Self { town: None, units: Units::Celsius }
     }
 }
+impl SearchCfg {
+    pub fn keeps_file_index(&self) -> bool {
+        self.files && self.global_files && self.save_file_index
+    }
+}
+
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, project_roots: vec![], files: true, global_files: true, recent: true, all_apps: true }
+        Self {
+            arke: Default::default(),
+            argus: Default::default(),
+            workspaces: vec![],
+            grouped_files: vec![],
+            engine: Engine::Google,
+            project_roots: vec![],
+            files: true,
+            global_files: true,
+            save_file_index: true,
+            recent: true,
+            all_apps: true,
+        }
     }
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, wechat: true, wechat_preview: false, wechat_tray_preview: false, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self {
+            do_not_disturb: false,
+            in_pill: true,
+            load_alerts: true,
+            load_threshold: 90,
+            wechat: true,
+            wechat_preview: false,
+            wechat_tray_preview: false,
+            codes: true,
+            seconds: 6,
+            agents: Agents::Off,
+            shots: true,
+            muted: vec![],
+        }
     }
 }
 impl Default for Games {
@@ -505,6 +558,7 @@ impl Config {
             self.look.accent.clear();
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
+        self.alerts.load_threshold = self.alerts.load_threshold.clamp(50, 100);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
     pub fn load(path: &Path) -> Config {
@@ -610,14 +664,18 @@ mod tests {
     #[test]
     fn all_drives_by_default_and_keep_explicit_search_preferences() {
         let mut c = Config::parse("[search]\nproject_roots=['D:\\Projects']");
-        assert!(c.search.global_files && c.search.files);
+        assert!(c.search.keeps_file_index());
         c.search.global_files = false;
         c.restrict_to_local();
         let restored = Config::parse(&toml::to_string(&c).unwrap());
         assert!(!restored.search.global_files && restored.search.files);
         assert_eq!(restored.search.project_roots, [r"D:\Projects"]);
         let off = Config::parse("[search]\nfiles=false");
-        assert!(!off.search.files);
+        assert!(!off.search.files && !off.search.keeps_file_index());
+        assert!(!restored.search.keeps_file_index());
+        let memory = Config::parse("[search]\nsave_file_index=false");
+        assert!(memory.search.files && memory.search.global_files && !memory.search.keeps_file_index());
+        assert!(!Config::parse(&toml::to_string(&memory).unwrap()).search.save_file_index);
     }
 
     #[test]

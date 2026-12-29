@@ -53,6 +53,9 @@ pub enum Msg {
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(os::files::local::Batch),
+    ToolBound(os::bridge::Tool, Result<smooth_core::config::LocalTool, os::bridge::Error>),
+    ToolOpened(os::bridge::Tool, Result<(), os::bridge::Error>),
+    ArkeHits(u64, Result<os::bridge::Search, os::bridge::Error>),
     Projects(Vec<String>, Vec<os::files::projects::Project>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
@@ -218,6 +221,7 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
 pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
+    pub graphics: bool,
     pub top: Option<bool>,
 }
 
@@ -232,7 +236,7 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
                 ask = next;
             }
             let at = Instant::now();
-            let now = s.sample(ask.disks, ask.disk_activity);
+            let now = s.monitored(ask.disks, ask.disk_activity, ask.graphics);
             let list = match ask.top {
                 Some(m) => Some((m, s.top(6, m))),
                 None => {
@@ -335,6 +339,16 @@ pub struct Files {
     current: Option<Arc<str>>,
 }
 impl Files {
+    pub fn configure(&mut self, link: &Link, cfg: &smooth_core::config::SearchCfg) {
+        // Invalidate the old writer before purging or allowing a new one.
+        *self = Self::default();
+        if cfg.keeps_file_index() {
+            self.local = os::files::local::Search::start(cfg.project_roots.clone(), true, link.post(Msg::Files));
+        } else {
+            os::files::local::forget_cache();
+        }
+    }
+
     pub fn clear(&mut self) {
         if self.current.take().is_some() {
             if let Some(local) = &self.local {
@@ -354,6 +368,15 @@ impl Files {
         self.current.as_ref().is_some_and(|q| Arc::ptr_eq(q, token))
     }
 
+    pub fn saved(&mut self, link: &Link, st: &crate::state::State, root: &str) {
+        let q: Arc<str> = st.draft(crate::state::Field::Search).trim().into();
+        self.current = Some(q.clone());
+        let (link, entries, root, kind, id) = (link.clone(), st.cfg.search.grouped_files.clone(), root.to_owned(), st.file_kind, st.workspace.group.id());
+        thread("saved group", move || {
+            let hits = crate::workspace::saved(entries, &root, &q, kind, id);
+            link.send(Msg::Files(os::files::local::Batch { query: q, hits, pending: false }));
+        });
+    }
     pub fn find(&mut self, link: &Link, cfg: &smooth_core::config::SearchCfg, q: &str, root: Option<&str>, kind: os::files::local::Kind) {
         if !cfg.files || (q.is_empty() && root.is_none()) {
             return;
@@ -362,7 +385,7 @@ impl Files {
         self.current = Some(query.clone());
         if cfg.global_files {
             if self.local.is_none() {
-                self.local = os::files::local::Search::start(cfg.project_roots.clone(), link.post(Msg::Files));
+                self.local = os::files::local::Search::start(cfg.project_roots.clone(), cfg.save_file_index, link.post(Msg::Files));
             }
             if self.local.as_ref().is_some_and(|index| match root {
                 Some(dir) => index.set_project(query.clone(), dir, kind),

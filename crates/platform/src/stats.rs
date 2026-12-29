@@ -1,4 +1,6 @@
 //! Processor, memory, disks, network traffic. Read only while something shows them.
+mod gpu;
+pub use gpu::Gpu;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -20,7 +22,16 @@ pub struct Disk {
     pub total: u64,
     /// How much of the time the drive it is on was at work, 0–1.
     pub busy: f32,
+    pub drive: Option<u32>,
+    pub io: Option<DiskIo>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct DiskIo {
+    pub read: f64,
+    pub write: f64,
+    pub queue: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Stats {
     /// 0–1.
@@ -28,6 +39,7 @@ pub struct Stats {
     pub mem_used: u64,
     pub mem_total: u64,
     pub disks: Vec<Disk>,
+    pub gpus: Vec<Gpu>,
     /// Bytes per second.
     pub down: f64,
     pub up: f64,
@@ -43,8 +55,9 @@ pub struct Process {
 pub struct Sampler {
     cpu: (u64, u64),
     net: Option<(u64, u64, Instant)>,
-    /// Idle time and clock of each drive, by its number.
-    drives: HashMap<u32, (i64, i64)>,
+    /// Physical counters and sample time. Never sum partitions of one device.
+    drives: HashMap<u32, (DISK_PERFORMANCE, Instant)>,
+    gpu: Option<gpu::Monitor>,
     /// `(creation_time, kernel + user)` per PID for `top()`.
     per_process: HashMap<u32, (u64, u64)>,
     process_total: u64,
@@ -65,6 +78,15 @@ fn cpu_times() -> (u64, u64) {
 
 impl Sampler {
     pub fn sample(&mut self, disks: bool, disk_activity: bool) -> Stats {
+        self.monitored(disks, disk_activity, false)
+    }
+    pub fn monitored(&mut self, disks: bool, disk_activity: bool, graphics: bool) -> Stats {
+        let gpus = if graphics {
+            self.gpu.get_or_insert_with(Default::default).sample()
+        } else {
+            self.gpu = None;
+            Vec::new()
+        };
         let (idle, total) = cpu_times();
         let (di, dt) = (idle.saturating_sub(self.cpu.0), total.saturating_sub(self.cpu.1));
         let first = self.cpu.1 == 0;
@@ -87,17 +109,24 @@ impl Sampler {
         } else {
             self.drives.clear();
         }
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, down, up }
+        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, gpus, down, up }
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.
     fn activity(&mut self, disks: &mut [Disk]) {
         let mut seen = std::collections::HashMap::new();
+        let at = Instant::now();
         for d in disks {
             let Some(n) = drive(d.letter) else { continue };
-            let Some(now) = seen.get(&n).copied().or_else(|| drive_times(n)) else { continue };
-            seen.insert(n, now);
-            d.busy = self.drives.get(&n).map_or(0.0, |was| busy(*was, now));
+            d.drive = Some(n);
+            let Some((now, _)) = seen.get(&n).copied().or_else(|| drive_times(n).map(|t| (t, at))) else { continue };
+            seen.insert(n, (now, at));
+            if let Some((was, prev)) = self.drives.get(&n) {
+                if let Some((load, io)) = io_sample(was, &now, at.saturating_duration_since(*prev)) {
+                    d.busy = load;
+                    d.io = Some(io);
+                }
+            }
         }
         self.drives = seen;
     }
@@ -207,8 +236,19 @@ fn ask<T: Default>(path: &str, code: u32) -> Option<T> {
 fn drive(letter: char) -> Option<u32> {
     ask::<STORAGE_DEVICE_NUMBER>(&format!(r"\\.\{letter}:"), IOCTL_STORAGE_GET_DEVICE_NUMBER).map(|d| d.DeviceNumber)
 }
-fn drive_times(n: u32) -> Option<(i64, i64)> {
-    ask::<DISK_PERFORMANCE>(&format!(r"\\.\PhysicalDrive{n}"), IOCTL_DISK_PERFORMANCE).map(|p| (p.IdleTime, p.QueryTime))
+fn drive_times(n: u32) -> Option<DISK_PERFORMANCE> {
+    ask::<DISK_PERFORMANCE>(&format!(r"\\.\PhysicalDrive{n}"), IOCTL_DISK_PERFORMANCE)
+}
+fn io_sample(a: &DISK_PERFORMANCE, b: &DISK_PERFORMANCE, elapsed: Duration) -> Option<(f32, DiskIo)> {
+    if elapsed < Duration::from_millis(20) || elapsed > Duration::from_secs(5) || a.QueryTime >= b.QueryTime || a.IdleTime > b.IdleTime || a.BytesRead > b.BytesRead || a.BytesWritten > b.BytesWritten
+    {
+        return None;
+    }
+    let secs = elapsed.as_secs_f64();
+    Some((
+        busy((a.IdleTime, a.QueryTime), (b.IdleTime, b.QueryTime)),
+        DiskIo { read: b.BytesRead.saturating_sub(a.BytesRead) as f64 / secs, write: b.BytesWritten.saturating_sub(a.BytesWritten) as f64 / secs, queue: b.QueueDepth },
+    ))
 }
 
 /// The letters of the disks that are built in, or behave like it.
@@ -227,7 +267,7 @@ pub fn disks() -> Vec<Disk> {
             GetDiskFreeSpaceExW(&root, Some(&mut free), Some(&mut total), None).ok()?;
             let mut b = [0u16; 64];
             let _ = GetVolumeInformationW(&root, Some(&mut b), None, None, None, None);
-            (total > 0).then(|| Disk { letter, label: crate::util::text(&b), free, total, busy: 0.0 })
+            (total > 0).then(|| Disk { letter, label: crate::util::text(&b), free, total, ..Disk::default() })
         })
         .collect()
 }
@@ -258,9 +298,31 @@ mod tests {
         assert!(s.top_at.is_none());
     }
     #[test]
+    fn disk_deltas_reject_idle_gaps_and_resets() {
+        let a = DISK_PERFORMANCE::default();
+        let b = DISK_PERFORMANCE { BytesRead: 4096, BytesWritten: 1024, IdleTime: 50, QueryTime: 100, QueueDepth: 2, ..Default::default() };
+        assert_eq!(io_sample(&a, &b, Duration::from_secs(2)), Some((0.5, DiskIo { read: 2048., write: 512., queue: 2 })));
+        assert!(io_sample(&a, &b, Duration::from_secs(10)).is_none());
+        assert!(io_sample(&b, &a, Duration::from_secs(1)).is_none());
+    }
+    #[test]
+    fn real_disks_do_not_duplicate_or_invent_counters() {
+        let mut s = Sampler::default();
+        s.sample(true, true);
+        std::thread::sleep(Duration::from_millis(150));
+        let out = s.sample(true, true);
+        eprintln!("volumes={}, physical counters={}", out.disks.len(), out.disks.iter().filter(|d| d.io.is_some()).count());
+        for d in &out.disks {
+            assert!(d.io.is_none_or(|io| io.read >= 0.0 && io.write >= 0.0 && (0.0..=1.0).contains(&d.busy)));
+            if let Some(drive) = d.drive {
+                assert!(out.disks.iter().filter(|other| other.drive == Some(drive)).all(|other| other.io == d.io));
+            }
+        }
+    }
+    #[test]
     fn sample_skips_disks_and_clears_drive_history_when_unused() {
         let mut s = Sampler::default();
-        s.drives.insert(0, (10, 20));
+        s.drives.insert(0, (Default::default(), Instant::now()));
         let out = s.sample(false, false);
         assert!(out.disks.is_empty());
         assert!(s.drives.is_empty());

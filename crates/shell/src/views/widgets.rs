@@ -15,6 +15,9 @@ use smooth_platform::wins::Win;
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
 const METRIC_HEADER: f32 = 42.0;
+const MONITOR_W: f32 = 408.0;
+const DISK_ROW: f32 = 150.;
+const GPU_ROW: f32 = 148.;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
@@ -30,9 +33,10 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (352.0, (PAD * 2.0 + METRIC_HEADER + 136.0 + 34.0 + TOP as f32 * 38.0).min(max)),
-            Island::Network => (352.0, PAD * 2.0 + METRIC_HEADER + 150.0 + 84.0),
-            Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
+            Island::Memory | Island::Cpu => (MONITOR_W, (PAD * 2.0 + METRIC_HEADER + 136.0 + 34.0 + TOP as f32 * 38.0).min(max)),
+            Island::Network => (MONITOR_W, PAD * 2.0 + METRIC_HEADER + 150.0 + 84.0),
+            Island::Disk => (MONITOR_W, (PAD * 2. + METRIC_HEADER + st.stats.disks.len().max(1) as f32 * DISK_ROW + 36.).min(max).min(594.)),
+            Island::Gpu => (MONITOR_W, (PAD * 2. + METRIC_HEADER + st.stats.gpus.len().max(1) as f32 * GPU_ROW).min(max).min(548.)),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 260.0),
             Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
@@ -55,16 +59,15 @@ fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
     ui.text(s, h, 15.0, 600, ui.c.text);
 }
 
-/// The three views stay reachable even when the bar only shows one metric.
+/// All views stay reachable even when the bar only shows one metric.
 fn metric_tabs(ui: &mut Ui, area: &mut Rect, current: Island) {
     let mut row = area.cut_top(METRIC_HEADER).cut_top(30.0);
-    let items = [(Island::Cpu, "CPU"), (Island::Memory, tr("Memory")), (Island::Network, tr("Network"))];
-    let width = (row.w - 8.0) / 3.0;
-    let middle = (ui.p.measure(items[1].1, 13.0, 600) + 24.0).min(132.0).max(width);
-    let side = (row.w - 8.0 - middle) / 2.0;
-    for (w, (metric, title)) in [side, middle, side].into_iter().zip(items) {
-        let r = row.cut_left(w);
-        row.cut_left(4.0);
+    let items = [(Island::Cpu, "CPU"), (Island::Memory, tr("Memory")), (Island::Network, tr("Network")), (Island::Gpu, "GPU"), (Island::Disk, tr("Disks"))];
+    let widths = items.map(|(_, name)| ui.p.measure(name, 13., 600) + 20.);
+    let padding = (row.w - 12. - widths.iter().sum::<f32>()) / 5.;
+    for (w, (metric, title)) in widths.into_iter().zip(items) {
+        let r = row.cut_left(w + padding);
+        row.cut_left(3.);
         let on = metric == current;
         let kind = if on { Kind::Primary } else { Kind::Quiet };
         let action = if on { Act::None } else { Act::Open(What::Widget(metric)) };
@@ -101,25 +104,19 @@ pub fn draw(ui: &mut Ui, w: &What) {
             metric_tabs(ui, &mut a, i);
             network_chart(ui, a);
         }
-        Island::Disk => {
-            title(ui, &mut a, tr("Disks"), "");
-            a.cut_top(4.0);
-            for d in &st.stats.disks {
-                let r = a.cut_top(72.0).inset(0.0, 4.0);
-                ui.card(r);
-                let mut q = r.inset(14.0, 11.0);
-                let name = if d.label.is_empty() { format!("{} {}:", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
-                let mut t = q.cut_top(20.0);
-                ui.right(&format!("{} · {}", tr("{} active").replace("{}", &percent(d.busy)), tr("{} free").replace("{}", &bytes(d.free))), t.cut_right(180.0), 12.0, 400, c.dim);
-                ui.text(&name, t, 13.0, 600, c.text);
-                let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
-                let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
-                ui.p.fill(b, 3.5, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
-                ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
+        Island::Disk | Island::Gpu => {
+            metric_tabs(ui, &mut a, i);
+            let (n, h) = if i == Island::Disk {
+                ui.button(a.cut_bottom(34.), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
+                (st.stats.disks.len(), DISK_ROW)
+            } else {
+                (st.stats.gpus.len(), GPU_ROW)
+            };
+            if n == 0 {
+                ui.center(tr("Not available"), a, 13., 500, c.dim);
+            } else {
+                ui.out.body = Some((a, n as f32 * h));
             }
-            a.cut_top(6.0);
-            ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
         }
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
@@ -585,9 +582,91 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     }
 }
 
+fn meter(ui: &Ui, r: Rect, level: Option<f32>) {
+    ui.p.fill(r, 3., ui.c.track);
+    if let Some(v) = level.filter(|v| *v > 0.) {
+        ui.p.fill(rect(r.x, r.y, (r.w * v).clamp(3., r.w.max(3.)), r.h), 3., load_color(&ui.c, v));
+    }
+}
+fn gpu_card(ui: &mut Ui, r: Rect, gpu: &smooth_platform::stats::Gpu, id: usize) {
+    let c = ui.c;
+    ui.card(r);
+    let mut a = r.inset(15., 11.);
+    let mut head = a.cut_top(22.);
+    let load = gpu.load.map_or_else(|| tr("Not available").to_owned(), percent);
+    let w = ui.p.measure(&load, 14., 600) + 8.;
+    ui.right(&load, head.cut_right(w), 14., 600, gpu.load.map_or(c.dim, |v| load_color(&c, v)));
+    ui.text(&format!("GPU {id}  ·  {}", gpu.name), head, 13.5, 600, c.text);
+    a.cut_top(6.);
+    meter(ui, a.cut_top(6.), gpu.load);
+    for (name, used, total) in [(tr("Dedicated memory"), gpu.dedicated, gpu.dedicated_total), (tr("Shared memory"), gpu.shared, gpu.shared_total)] {
+        a.cut_top(9.);
+        let mut row = a.cut_top(19.);
+        let amount = match (used, total) {
+            (Some(u), 0) => bytes(u),
+            (Some(u), t) => format!("{} / {}", bytes(u), bytes(t)),
+            (None, 0) => "—".to_owned(),
+            (None, t) => format!("— / {}", bytes(t)),
+        };
+        let w = ui.p.measure(&amount, 12.5, 500) + 8.;
+        ui.right(&amount, row.cut_right(w), 12.5, 500, c.text);
+        ui.text(name, row, 12.5, 400, c.dim);
+        a.cut_top(3.);
+        meter(ui, a.cut_top(5.), used.filter(|_| total > 0).map(|u| u as f32 / total as f32));
+    }
+}
+fn disk_card(ui: &mut Ui, r: Rect, d: &smooth_platform::stats::Disk) {
+    let c = ui.c;
+    ui.card(r);
+    let mut a = r.inset(15., 11.);
+    let mut head = a.cut_top(22.);
+    let name = match d.drive {
+        Some(n) => format!("{}:  {}   ·  {} {n}", d.letter, d.label, tr("Disk")),
+        None => format!("{}:  {}", d.letter, d.label),
+    };
+    let load = d.io.map_or_else(|| tr("Not available").to_owned(), |_| tr("{} active").replace("{}", &percent(d.busy)));
+    let w = ui.p.measure(&load, 12.5, 600) + 8.;
+    ui.right(&load, head.cut_right(w), 12.5, 600, d.io.map_or(c.dim, |_| load_color(&c, d.busy)));
+    ui.text(&name, head, 13.5, 600, c.text);
+    a.cut_top(5.);
+    let mut free = a.cut_top(18.);
+    let used = format!("{}  {} / {}", tr("in use"), bytes(d.total.saturating_sub(d.free)), bytes(d.total));
+    let used_w = ui.p.measure(&used, 12.5, 500) + 8.;
+    ui.right(&used, free.cut_right(used_w), 12.5, 500, c.text);
+    ui.text(&tr("{} free").replace("{}", &bytes(d.free)), free, 12.5, 400, c.dim);
+    a.cut_top(6.);
+    meter(ui, a.cut_top(6.), Some(1. - d.free as f32 / d.total.max(1) as f32));
+    a.cut_top(12.);
+    for (idx, mut col) in a.columns(3, 9.).into_iter().enumerate() {
+        let label = [tr("Read"), tr("Write"), tr("Queue")][idx];
+        let value = d.io.map_or_else(
+            || "—".into(),
+            |io| match idx {
+                0 => speed(io.read),
+                1 => speed(io.write),
+                _ => io.queue.to_string(),
+            },
+        );
+        ui.text(label, col.cut_top(18.), 12., 400, c.dim);
+        ui.text(&value, col.cut_top(24.), 14., 600, c.text);
+    }
+    ui.spot(r, &name, 16., Act::Url(format!("{}:\\", d.letter)));
+}
 pub fn body(ui: &mut Ui, w: &What) {
     let st = ui.st;
     let mut a = ui.p.area();
+    if *w == What::Widget(Island::Gpu) {
+        for (i, d) in st.stats.gpus.iter().enumerate() {
+            gpu_card(ui, a.cut_top(GPU_ROW).cut_top(GPU_ROW - 10.), d, i);
+        }
+        return;
+    }
+    if *w == What::Widget(Island::Disk) {
+        for d in &st.stats.disks {
+            disk_card(ui, a.cut_top(DISK_ROW).cut_top(DISK_ROW - 10.), d);
+        }
+        return;
+    }
     if *w == What::Widget(Island::Ai) {
         let all: Vec<_> = plans(st).cloned().collect();
         for p in &all {

@@ -294,6 +294,8 @@ impl App {
         }
         st.battery = power::battery();
         st.autostart = crate::install::autostart();
+        let mut files = jobs::Files::default();
+        files.configure(&link, &st.cfg.search);
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: (!privacy::ENABLED).then(|| media::start(link.post(Msg::Track), link.post(Msg::Players))),
@@ -304,7 +306,7 @@ impl App {
             stats: jobs::stats(&link),
             clips: (!privacy::ENABLED).then(|| jobs::clips(&link)),
             loader: Loader::new(&link),
-            files: Default::default(),
+            files,
         };
         let mut a = App {
             gfx,
@@ -538,8 +540,11 @@ impl App {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
         };
-        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Disk | Island::Network);
-        let stats = widget.is_some_and(|i| measured(&i)) || bar && self.st.cfg.bar.order.iter().any(measured);
+        let measured = |i: &Island| matches!(i, Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network);
+        let stats = widget.is_some_and(|i| measured(&i)) || bar && (self.st.cfg.bar.order.iter().any(measured) || self.monitor_load());
+        if !bar || !self.monitor_load() {
+            self.st.load_alerts.pause();
+        }
         if stats && !self.waiting(Tick::Stats) {
             // Real numbers as soon as possible: the processor's load needs two looks.
             self.after(
@@ -614,9 +619,11 @@ impl App {
                 };
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
+                let alerts = bar && self.monitor_load();
                 let ask = StatsAsk {
-                    disks: widget == Some(Island::Disk) || disk_bar,
-                    disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
+                    disks: widget == Some(Island::Disk) || disk_bar || alerts,
+                    disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity || alerts,
+                    graphics: widget == Some(Island::Gpu) || bar && self.st.cfg.bar.order.contains(&Island::Gpu),
                     top: match widget {
                         Some(Island::Memory) => Some(true),
                         Some(Island::Cpu) => Some(false),
@@ -685,7 +692,11 @@ impl App {
             Tick::Files => {
                 if self.st.file_pending && self.panel() == Some(&What::Start) {
                     let root = self.st.within.last().map(|p| p.root.as_str());
-                    self.to.files.find(&self.link, &self.st.cfg.search, self.st.draft(Field::Search).trim(), root, self.st.file_kind);
+                    if let Some(root) = root.filter(|_| self.st.workspace.group.id() != 0) {
+                        self.to.files.saved(&self.link, &self.st, root);
+                    } else {
+                        self.to.files.find(&self.link, &self.st.cfg.search, self.st.draft(Field::Search).trim(), root, self.st.file_kind);
+                    }
                 }
             }
             Tick::Towns => {
@@ -1092,6 +1103,7 @@ impl App {
                     }
                 }
                 self.dirty |= topic::STATS;
+                self.load_alert(at);
             }
             Msg::Copied(c) => self.copied(c),
             Msg::Dragged => self.drag_on(),
@@ -1164,6 +1176,21 @@ impl App {
             Msg::Projects(roots, v) => {
                 if st.cfg.search.files && st.cfg.search.project_roots == roots {
                     st.projects = v;
+                    self.refresh_search();
+                    self.dirty |= topic::SEARCH;
+                }
+            }
+            Msg::ToolBound(tool, res) => match res {
+                Ok(binding) => self.set(|c| *crate::workspace::binding(&mut c.search, tool) = binding),
+                Err(e) => self.say("Smooth", crate::workspace::explain(e)),
+            },
+            Msg::ToolOpened(tool, res) => {
+                if let Err(e) = res {
+                    self.say(if tool == os::bridge::Tool::Arke { "Arke" } else { "Argus" }, crate::workspace::explain(e));
+                }
+            }
+            Msg::ArkeHits(generation, result) => {
+                if st.workspace.finish(generation, result) {
                     self.refresh_search();
                     self.dirty |= topic::SEARCH;
                 }
@@ -1446,6 +1473,7 @@ impl App {
     }
 
     pub fn cancel_files(&mut self) {
+        self.st.workspace.cancel();
         self.cancel(Tick::Files);
         self.to.files.clear();
         self.st.file_pending = false;
@@ -1454,6 +1482,7 @@ impl App {
         self.cancel_files();
         self.to.files.leave_project();
         self.st.within.clear();
+        self.st.workspace.reset();
         self.st.file_kind = FileKind::All;
     }
 
@@ -1462,7 +1491,7 @@ impl App {
         self.st.indexed.clear();
         if crate::search::needs_files(&self.st) && self.panel() == Some(&What::Start) {
             self.st.file_pending = true;
-            self.later(Tick::Files, 90);
+            self.later(Tick::Files, if self.st.cfg.search.keeps_file_index() { 32 } else { 90 });
         }
     }
 
@@ -1486,7 +1515,7 @@ impl App {
         self.apps_again = vec![10_000, 4000];
         self.later(Tick::Apps, ms);
     }
-    fn refresh_search(&mut self) {
+    pub fn refresh_search(&mut self) {
         if self.panel() != Some(&What::Start) {
             return;
         }
@@ -1877,7 +1906,7 @@ impl App {
                 self.st.screen_day = 0;
                 self.screen_time();
             }
-            What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
+            What::Widget(Island::Memory | Island::Cpu | Island::Gpu | Island::Disk | Island::Network) => {
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
@@ -1987,6 +2016,34 @@ impl App {
     }
     pub fn quiet(&self) -> bool {
         self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
+    }
+    fn monitor_load(&self) -> bool {
+        self.st.cfg.alerts.load_alerts && self.st.cfg.alerts.in_pill && !self.quiet() && !self.game && self.visible
+    }
+    fn load_alert(&mut self, at: Instant) {
+        use smooth_core::performance::Resource;
+        if !self.monitor_load() || !self.screens.iter().any(|s| s.side == Side::Here) || at.elapsed() > Duration::from_secs(4) {
+            self.st.load_alerts.pause();
+            return;
+        }
+        // Never displace WeChat (including an in-flight preview), a timer or another live pill.
+        if self.wechat_pending.is_some() || !matches!(self.st.pill(), Pill::Idle | Pill::Media) {
+            return;
+        }
+        let st = &mut self.st;
+        let s = &st.stats;
+        let levels = [(Resource::Cpu, s.cpu), (Resource::Memory, s.mem_used as f32 / s.mem_total.max(1) as f32)];
+        let disks = s.disks.iter().filter_map(|d| {
+            d.io?;
+            Some((Resource::Disk(d.drive?), d.busy))
+        });
+        if let Some((resource, level)) = st.load_alerts.check(at, st.cfg.alerts.load_threshold, levels.into_iter().chain(disks)) {
+            let toast = Toast::load_alert(resource, level, Instant::now() + Duration::from_secs(st.cfg.alerts.seconds as u64));
+            let text = format!("{} {}", toast.note.title, toast.note.body);
+            st.toast = Some(toast);
+            self.dirty |= topic::NOTES;
+            crate::uia::announce(self, &text);
+        }
     }
     /// Let the pill say something.
     pub fn toast(&mut self, n: notify::Note) {
@@ -2468,6 +2525,11 @@ impl App {
             self.drop_shot();
         }
         if was.alerts != now.alerts {
+            self.st.load_alerts.pause();
+            if self.st.toast.as_ref().is_some_and(|t| matches!(t.to, To::Load(_))) {
+                self.st.toast = None;
+                self.dirty |= topic::NOTES;
+            }
             tray::wechat_pill(!self.run.trial && now.general.replace_taskbar && now.alerts.wechat && now.alerts.in_pill);
             self.wechat_selection = None;
             self.wechat_pending = None;
@@ -2490,9 +2552,19 @@ impl App {
             self.st.towns.clear();
             self.later(Tick::Weather, 0);
         }
-        if was.search.files != now.search.files || was.search.global_files != now.search.global_files || was.search.project_roots != now.search.project_roots {
-            self.to.files = Default::default();
+        if was.search.arke != now.search.arke {
+            self.st.workspace.cancel();
+            self.refresh_search();
+            self.dirty |= topic::SEARCH;
+        }
+        if was.search.files != now.search.files
+            || was.search.global_files != now.search.global_files
+            || was.search.save_file_index != now.search.save_file_index
+            || was.search.project_roots != now.search.project_roots
+        {
+            self.to.files.configure(&self.link, &now.search);
             self.st.within.clear();
+            self.st.workspace.reset();
             self.st.file_kind = FileKind::All;
             self.st.results.clear();
             self.st.projects.clear();

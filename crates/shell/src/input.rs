@@ -836,6 +836,12 @@ impl App {
                 return;
             }
             _ if self.clips_key(k, ctrl) => return,
+            VK_F3 if searching && !menu && !ctrl && !shift => {
+                if let Some((_, _, action)) = self.st.results.get(self.st.selected).and_then(|h| h.more.iter().find(|m| matches!(m.2, Act::QuickPreview(_)))) {
+                    self.act(action.clone(), self.keyboard())
+                }
+                return;
+            }
             VK_TAB if ctrl && searching && !menu && !self.st.within.is_empty() => {
                 let types = crate::search::PROJECT_TYPES;
                 let i = types.iter().position(|k| *k == self.st.file_kind).unwrap_or(0);

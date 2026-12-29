@@ -7,13 +7,16 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 
-fn list(dir: &Path, roots: &[PathBuf], windows: Option<&Path>, refresh: bool) -> Page {
+fn list(dir: &Path, roots: &[PathBuf], windows: Option<&Path>, refresh: bool, identify: bool) -> Page {
     let mut page = Page::default();
     if !roots.iter().any(|r| r == dir) {
         let safe = if refresh { allowed(dir, roots, windows) } else { std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir() && m.file_attributes() & SKIP == 0) };
         if !safe {
             return page;
         }
+    }
+    if identify {
+        page.directory_id = super::journal::directory_id(dir).unwrap_or(0);
     }
     let Ok(entries) = std::fs::read_dir(dir) else { return page };
     for e in entries.flatten() {
@@ -47,7 +50,7 @@ pub(super) struct Readers {
 }
 
 impl Readers {
-    pub fn new(roots: &[PathBuf]) -> Self {
+    pub fn new(roots: &[PathBuf], identify: bool) -> Self {
         let (work, rx) = channel::<Vec<Task>>();
         let (tx, done) = channel();
         let rx = Arc::new(Mutex::new(rx));
@@ -65,7 +68,7 @@ impl Readers {
                     let results = batch
                         .into_iter()
                         .map(|task| {
-                            let page = list(&task.path, &roots, windows.as_deref(), task.refresh);
+                            let page = list(&task.path, &roots, windows.as_deref(), task.refresh, identify);
                             (task, page)
                         })
                         .collect();

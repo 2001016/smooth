@@ -11,7 +11,7 @@ use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDRETRY, MB_ICONINFORMATION, MB_RETRYCANCEL, MB_SETFOREGROUND};
 
 #[derive(Debug, PartialEq)]
-enum Issue {
+pub(crate) enum Issue {
     Unsupported,
     Missing,
     Restricted,
@@ -45,7 +45,12 @@ fn local_path(path: &str) -> bool {
 
 // Check each ancestor before touching a child. A folder in a search result
 // may have become a junction since indexing. Don't open the file for reading.
-fn validate(path: &str) -> Result<(), Issue> {
+/// Do not revive a saved file-group entry after a file has disappeared or become a link.
+pub fn ordinary_file(path: &str) -> bool {
+    validate(path).is_ok()
+}
+
+pub(crate) fn validate(path: &str) -> Result<(), Issue> {
     const FIXED: u32 = 3;
     if !local_path(path) || unsafe { GetDriveTypeW(&HSTRING::from(&path[..3])) } != FIXED {
         return Err(Issue::Unsupported);

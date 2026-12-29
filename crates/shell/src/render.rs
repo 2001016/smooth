@@ -127,6 +127,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             ] {
                 st.indexed.push(os::files::Hit { name: name.into(), path: format!(r"{root}\{dir}\{name}"), folder });
             }
+            if name == "project-tools" {
+                st.cfg.search.workspaces.push(root.into());
+                st.cfg.search.grouped_files = vec![(st.indexed[0].path.clone(), 1), (st.indexed[1].path.clone(), 2)];
+                st.cfg.search.arke.path = r"C:\Tools\Arke\arke.exe".into();
+                st.cfg.search.arke.sha256 = "0".repeat(64);
+                st.workspace.group = crate::workspace::Group::Subfolder;
+            }
             st.results = crate::search::results(st, q);
             What::Start
         }
@@ -281,6 +288,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
+                    "load" => st.toast = Some(Toast::load_alert(smooth_core::performance::Resource::Memory, 94, soon)),
                     "wechat" => st.toast = Some(Toast::wechat(0, String::new(), soon)),
                     "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), preview: None, until: soon, to: To::Sender }),
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
@@ -673,8 +681,20 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.mode = Some(os::power::Mode::Balanced);
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
-    let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
-    st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
+    let disk = |letter, label: &str, free, total, busy| os::stats::Disk {
+        letter,
+        label: label.into(),
+        free: free * GB,
+        total: total * GB,
+        busy,
+        drive: Some(if letter == 'C' { 0 } else { 1 }),
+        io: Some(os::stats::DiskIo { read: if letter == 'C' { 31.8e6 } else { 220.0e3 }, write: if letter == 'C' { 5.23e6 } else { 1.14e6 }, queue: if letter == 'C' { 1 } else { 0 } }),
+    };
+    let gpus = vec![
+        os::stats::Gpu { name: "Integrated Graphics".into(), load: Some(0.21), dedicated_total: GB / 2, dedicated: Some(GB / 8), shared: Some(3 * GB / 2), shared_total: 16 * GB },
+        os::stats::Gpu { name: "Discrete Graphics".into(), load: Some(0.63), dedicated_total: 8 * GB, dedicated: Some(5 * GB), shared: Some(GB / 4), shared_total: 16 * GB },
+    ];
+    st.stats = os::stats::Stats { gpus, cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
     let now = Instant::now();
     for k in 0..=60 {
         let i = k as f32;

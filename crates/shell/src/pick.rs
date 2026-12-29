@@ -25,6 +25,20 @@ pub fn file() -> Option<String> {
     }
 }
 
+/// Select an installed tool explicitly, without adding it to Recent Documents.
+pub fn executable(arke: bool) -> Option<String> {
+    unsafe {
+        CoUninitialize();
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        let file = if arke { w!("arke.exe") } else { w!("argus.exe") };
+        d.SetOptions(d.GetOptions().ok()? | FOS_DONTADDTORECENT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR).ok()?;
+        d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: file, pszSpec: file }]).ok()?;
+        d.Show(None).ok()?;
+        d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok().map(smooth_platform::util::take)
+    }
+}
+
 /// Where the pointer is while a colour is being picked: x above, y below.
 static AT: AtomicI64 = AtomicI64::new(0);
 static STATE: AtomicU8 = AtomicU8::new(IDLE);

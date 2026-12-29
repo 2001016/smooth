@@ -64,6 +64,8 @@ pub enum Menu {
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String, bool),
+    Workspaces,
+    FileGroups(String),
     Bar,
     Power,
     /// The languages to choose from.
@@ -210,6 +212,15 @@ pub enum Act {
     LeaveProject,
     FilterFiles(FileKind),
     FileUsage(String),
+    QuickPreview(String),
+    PinWorkspace(String),
+    ChooseGroup(crate::workspace::Group),
+    MarkFile(String, u8),
+    BindTool(os::bridge::Tool),
+    UnbindTool(os::bridge::Tool),
+    LocateArke(String),
+    SearchArke,
+    LaunchArgus,
     ResultsPage(bool),
     Session(Session),
     Wifi(bool),
@@ -313,6 +324,25 @@ pub struct Toast {
     pub to: To,
 }
 impl Toast {
+    pub fn load_alert(resource: smooth_core::performance::Resource, level: u8, until: Instant) -> Self {
+        use smooth_core::{i18n::tr, performance::Resource};
+        let (target, what) = match resource {
+            Resource::Cpu => (Island::Cpu, String::from("CPU")),
+            Resource::Memory => (Island::Memory, tr("Memory").into()),
+            Resource::Disk(n) => (Island::Disk, format!("{} {n}", tr("Disk"))),
+        };
+        let note = os::notify::Note {
+            id: 0,
+            app: smooth_core::APP.into(),
+            aumid: String::new(),
+            title: format!("{what}   {level}%"),
+            body: tr("High load for 10 seconds").into(),
+            at: os::util::now(),
+            face: None,
+            link: None,
+        };
+        Self { note, preview: None, until, to: To::Load(target) }
+    }
     pub fn wechat(pid: u32, id: String, until: Instant) -> Self {
         use smooth_core::i18n::tr;
         let note =
@@ -334,6 +364,7 @@ pub enum To {
     Sender,
     /// The running client that flashed, even when it has no taskbar window.
     WeChat(u32),
+    Load(Island),
     /// A thread of T3 Code.
     Thread(String),
     Update,
@@ -441,6 +472,7 @@ pub struct State {
 
     pub stats: os::stats::Stats,
     pub history: smooth_core::performance::History,
+    pub load_alerts: smooth_core::performance::LoadAlerts,
     pub top: Vec<os::stats::Process>,
 
     pub notes: Vec<os::notify::Note>,
@@ -479,6 +511,7 @@ pub struct State {
     pub results: Vec<Hit>,
     pub scope: Scope,
     pub within: Vec<ProjectScope>,
+    pub workspace: crate::workspace::Workspace,
     pub file_kind: FileKind,
     pub projects: Vec<smooth_platform::files::projects::Project>,
     pub indexed: Vec<smooth_platform::files::Hit>,
@@ -536,6 +569,7 @@ impl State {
             in_use: Default::default(),
             stats: Default::default(),
             history: Default::default(),
+            load_alerts: Default::default(),
             top: vec![],
             notes: vec![],
             notes_denied: false,
@@ -568,6 +602,7 @@ impl State {
             results: vec![],
             scope: Scope::All,
             within: vec![],
+            workspace: Default::default(),
             file_kind: FileKind::All,
             projects: vec![],
             indexed: vec![],

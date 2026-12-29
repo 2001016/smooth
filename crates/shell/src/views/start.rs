@@ -39,7 +39,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
         // Enough for any of them, so that it stays as it is while going through the list.
         let list = st.results.iter().map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
-        let extra = if st.scope == Scope::Files && st.within.is_empty() { FILTERS } else { 0.0 };
+        let extra = if st.scope == Scope::Files || !st.within.is_empty() { FILTERS } else { 0.0 };
         return (860.0f32.min(ctx.w - 24.0), PAD + FILTERS + extra + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
     let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
@@ -95,6 +95,11 @@ pub fn draw(ui: &mut Ui) {
     ui.center(&initial, pic, 13.5, 600, c.on_accent);
     ui.text(name, rect(pic.right() + 10.0, me.y, me.w - 40.0, me.h), 13.0, 600, c.text);
     ui.spot(me.inset(-4.0, 1.0), tr("Account settings"), 16.0, Act::Url("ms-settings:yourinfo".into()));
+    if st.cfg.search.files {
+        let label = tr("Workspaces");
+        let w = (ui.p.measure(label, 13.0, 600) + 52.0).min(foot.w - 128.0);
+        ui.button(foot.cut_left(w).inset(0.0, 3.0), Some(g::FOLDER), label, Kind::Normal, Act::Open(What::Menu(Menu::Workspaces)));
+    }
     for (gl, l, act) in [
         // Behind a menu, so that no single click turns the computer off.
         (g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power))),
@@ -223,6 +228,22 @@ fn results(ui: &mut Ui, mut a: Rect) {
     }
     if !st.within.is_empty() {
         type_filters(ui, filters, crate::search::PROJECT_TYPES);
+        let mut row = a.cut_top(FILTERS);
+        row.cut_bottom(12.0);
+        if st.cfg.search.arke.configured() && st.workspace.group.id() == 0 {
+            let title = if st.workspace.pending { tr("Waiting for Arke…") } else { tr("Search with Arke") };
+            let w = (ui.p.measure(title, 13.0, 600) + 34.0).min(row.w * 0.3);
+            ui.button(row.cut_right(w), None, title, Kind::Normal, Act::SearchArke).tip = Some(tr("Search this folder only").into());
+            row.cut_right(6.0);
+        }
+        let max = (row.w / 5.0 - 4.0).max(1.0);
+        for mode in crate::workspace::Group::ALL {
+            let title = mode.title();
+            let w = (ui.p.measure(title, 13.0, 600) + 24.0).min(max);
+            let active = mode == st.workspace.group;
+            ui.button(row.cut_left(w), None, title, if active { Kind::Normal } else { Kind::Quiet }, Act::ChooseGroup(mode)).role = Role::Radio(active);
+            row.cut_left(4.0);
+        }
     } else {
         let options = crate::search::scopes(st);
         let max = (filters.w / options.len() as f32 - 5.0).max(1.0);
@@ -267,11 +288,14 @@ fn results(ui: &mut Ui, mut a: Rect) {
     }
     a.cut_bottom(12.0);
     let pending = tr("Searching files…");
+    if let Some(note) = st.workspace.notice {
+        ui.right(note, foot, 11.5, 400, c.dim);
+    }
     if st.results.is_empty() {
         ui.empty(a, g::SEARCH, if st.file_pending { pending } else { tr("Nothing found") }, st.draft(Field::Search));
         return;
     }
-    if st.file_pending && foot.w > ui.p.measure(pending, 11.5, 400) + 10.0 {
+    if st.workspace.notice.is_none() && st.file_pending && foot.w > ui.p.measure(pending, 11.5, 400) + 10.0 {
         ui.right(pending, foot, 11.5, 400, c.dim);
     }
     let mut side = a.cut_right(a.w * 0.4);
@@ -295,8 +319,20 @@ fn results(ui: &mut Ui, mut a: Rect) {
         let mut r = q.inset(10.0, 0.0);
         ui.picture(&result_icon(h, false), r.cut_left(30.0).center(28.0, 28.0));
         r.cut_left(12.0);
-        let w = ui.p.measure(h.kind, 11.5, 400) + 4.0;
-        ui.right(h.kind, r.cut_right(w), 11.5, 400, c.faint);
+        let tag = if !st.within.is_empty() {
+            match &h.icon {
+                IconRef::File(path) => match crate::workspace::grouped(&st.cfg.search, path) {
+                    1 => tr("Starred files"),
+                    2 => tr("To review"),
+                    _ => h.kind,
+                },
+                _ => h.kind,
+            }
+        } else {
+            h.kind
+        };
+        let w = ui.p.measure(tag, 11.5, 400) + 4.0;
+        ui.right(tag, r.cut_right(w), 11.5, 400, if tag == h.kind { c.faint } else { c.accent });
         r.cut_right(8.0);
         if h.sub.is_empty() {
             ui.text(&h.title, r, 13.5, 600, c.text);
@@ -326,6 +362,9 @@ fn results(ui: &mut Ui, mut a: Rect) {
         let bad = *gl == g::DELETE;
         let shortcut = matches!(act, Act::SearchHere(_) | Act::FileUsage(_));
         ui.spot(r, l, 10.0, act.clone());
+        if matches!(act, Act::QuickPreview(_)) {
+            ui.right("F3", r.cut_right(38.0).inset(6.0, 0.0), 11.0, 400, c.faint);
+        }
         if shortcut && r.w > ui.p.measure(l, 13.0, 400) + 180.0 {
             ui.right("Ctrl+Shift+Enter", r.cut_right(110.0).inset(6.0, 0.0), 11.0, 400, c.faint);
         }

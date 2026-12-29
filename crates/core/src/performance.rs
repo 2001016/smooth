@@ -61,10 +61,99 @@ impl History {
     }
 }
 
+/// Alerts are edge-triggered after ten continuous seconds. Suppressed notifications
+/// and gaps do not carry into a new session. Cooldown is global across all drives.
+#[derive(Default)]
+pub struct LoadAlerts {
+    last: Option<Instant>,
+    since: std::collections::BTreeMap<Resource, Instant>,
+    alerted: std::collections::BTreeSet<Resource>,
+    cooldown: Option<Instant>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Resource {
+    Cpu,
+    Memory,
+    Disk(u32),
+}
+impl LoadAlerts {
+    pub fn pause(&mut self) {
+        self.since.clear();
+        self.alerted.clear();
+        self.last = None;
+    }
+    pub fn check(&mut self, at: Instant, threshold: u8, levels: impl IntoIterator<Item = (Resource, f32)>) -> Option<(Resource, u8)> {
+        if self.last.is_some_and(|last| at <= last) {
+            return None;
+        }
+        if self.last.is_some_and(|last| at - last > GAP) {
+            self.pause();
+        }
+        self.last = Some(at);
+        let cutoff = f32::from(threshold) / 100.;
+        let mut fresh = std::collections::BTreeSet::new();
+        let mut candidate = None;
+        for (key, value) in levels {
+            if !value.is_finite() || !(0.0..=1.0).contains(&value) || !fresh.insert(key) {
+                continue;
+            }
+            if value < cutoff {
+                self.since.remove(&key);
+                if value < cutoff - 0.05 {
+                    self.alerted.remove(&key);
+                }
+                continue;
+            }
+            let since = self.since.entry(key).or_insert(at);
+            if at - *since >= Duration::from_secs(10) && !self.alerted.contains(&key) {
+                let level = (value * 100.).round() as u8;
+                if candidate.is_none_or(|(_, high)| level > high) {
+                    candidate = Some((key, level));
+                }
+            }
+        }
+        self.since.retain(|key, _| fresh.contains(key));
+        self.alerted.retain(|key| fresh.contains(key));
+        if self.cooldown.is_some_and(|end| at < end) {
+            return None;
+        }
+        let (key, level) = candidate?;
+        self.alerted.insert(key);
+        self.cooldown = Some(at + Duration::from_secs(120));
+        Some((key, level))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn no_alert_on_spikes_gaps_or_hidden_intervals() {
+        let mut alarm = LoadAlerts::default();
+        let base = Instant::now();
+        for t in [0, 2, 4, 6, 8, 20, 22, 24] {
+            assert!(alarm.check(base + Duration::from_secs(t), 90, [(Resource::Cpu, 0.97)]).is_none());
+        }
+        alarm.pause();
+        for t in 25..35 {
+            assert!(alarm.check(base + Duration::from_secs(t), 90, [(Resource::Cpu, 0.97)]).is_none());
+        }
+        assert_eq!(alarm.check(base + Duration::from_secs(35), 90, [(Resource::Cpu, 0.97)]), Some((Resource::Cpu, 97)));
+    }
+    #[test]
+    fn thresholds_cooldown_hysteresis_and_distinct_drives() {
+        let mut alarm = LoadAlerts::default();
+        let base = Instant::now();
+        let mut alerts = vec![];
+        for second in 0..=270 {
+            let disk = Resource::Disk(if second < 6 { 0 } else { 1 });
+            if let Some(hit) = alarm.check(base + Duration::from_secs(second), 90, [(Resource::Memory, if second == 200 { 0.75 } else { 0.94 }), (disk, 0.99), (Resource::Cpu, 0.88)]) {
+                alerts.push((second, hit));
+            }
+        }
+        assert_eq!(alerts, vec![(10, (Resource::Memory, 94)), (130, (Resource::Disk(1), 99)), (250, (Resource::Memory, 94))]);
+    }
     #[test]
     fn time_not_sample_count_determines_the_axis() {
         let mut h = History::default();

@@ -1,0 +1,349 @@
+//! Optional, one-shot integrations. Called on workers only after an explicit
+//! user action. Pin a local executable, then recheck it on every invocation.
+//! No shell, downloads, polling, generic command endpoint or path logging.
+use crate::files::local::{Kind, Query};
+use crate::files::Hit;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::windows::{fs::OpenOptionsExt, process::CommandExt};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant};
+use windows::core::{w, HSTRING};
+use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Arke,
+    Argus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Unconfigured,
+    InvalidPath,
+    Changed,
+    UnsupportedQuery,
+    Unavailable,
+    Busy,
+    Timeout,
+    Failed,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Search {
+    pub hits: Vec<Hit>,
+    pub more: bool,
+}
+
+const MAX_EXE: u64 = 96 * 1024 * 1024;
+const MAX_REPLY: usize = 512 * 1024;
+const LIMIT: usize = 128;
+static ARKE: Mutex<()> = Mutex::new(());
+static ARGUS: Mutex<()> = Mutex::new(());
+
+fn ordinary(part: &str) -> bool {
+    if part.is_empty() || part.ends_with(['.', ' ']) || part.contains([':', '/', '*', '?', '"', '<', '>', '|']) || part.chars().any(char::is_control) {
+        return false;
+    }
+    let base = part.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    !matches!(base.as_str(), "NUL" | "AUX" | "CON" | "PRN" | "CONIN$" | "CONOUT$")
+        && !base.strip_prefix("COM").or_else(|| base.strip_prefix("LPT")).is_some_and(|s| s.chars().count() == 1 && "0123456789¹²³".contains(s))
+}
+
+fn local(s: &str) -> bool {
+    matches!(s.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':', b'\\', ..]) && s.len() <= 4096 && s[3..].split('\\').all(ordinary)
+}
+
+/// Validate the ancestors first: do not probe a redirected child or hydrate a
+/// cloud placeholder. The project rules also exclude private and hidden trees.
+fn check_path(s: &str, project: bool) -> Result<bool, Error> {
+    const FIXED: u32 = 3;
+    if !local(s) || unsafe { GetDriveTypeW(&HSTRING::from(&s[..3])) } != FIXED {
+        return Err(Error::InvalidPath);
+    }
+    let skip = FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_UNPINNED;
+    let mut folder = false;
+    for end in s.match_indices('\\').skip(1).map(|(i, _)| i).chain([s.len()]) {
+        let prefix = &s[..end];
+        let name = prefix.rsplit('\\').next().unwrap_or_default();
+        let attrs = unsafe { GetFileAttributesW(&HSTRING::from(prefix)) };
+        folder = attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+        if attrs == INVALID_FILE_ATTRIBUTES || attrs & skip.0 != 0 || (end != s.len() && !folder) {
+            return Err(Error::InvalidPath);
+        }
+        if project && (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM).0 != 0 || name.starts_with('.') || name.eq_ignore_ascii_case("AppData") || prefix[3..].eq_ignore_ascii_case("Windows")) {
+            return Err(Error::InvalidPath);
+        }
+    }
+    Ok(folder)
+}
+
+/// The read handle denies replacement until the process has been created.
+/// Explicit approval of the source is still needed: first pinning is not a signature check.
+fn inspect(tool: Tool, exe: &str) -> Result<(String, File), Error> {
+    if exe.is_empty() {
+        return Err(Error::Unconfigured);
+    }
+    let filename = match tool {
+        Tool::Arke => "arke.exe",
+        Tool::Argus => "argus.exe",
+    };
+    if !exe.rsplit('\\').next().is_some_and(|n| n.eq_ignore_ascii_case(filename)) || check_path(exe, false)? {
+        return Err(Error::InvalidPath);
+    }
+    let file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(exe).map_err(|_| Error::InvalidPath)?;
+    let size = file.metadata().map_err(|_| Error::InvalidPath)?.len();
+    if !(64..=MAX_EXE).contains(&size) {
+        return Err(Error::InvalidPath);
+    }
+    let mut content = Vec::new();
+    content.try_reserve_exact(size as usize).map_err(|_| Error::Failed)?;
+    (&file).take(size + 1).read_to_end(&mut content).map_err(|_| Error::Failed)?;
+    if content.len() as u64 != size || !content.starts_with(b"MZ") {
+        return Err(Error::InvalidPath);
+    }
+    let off = u32::from_le_bytes(content[60..64].try_into().unwrap()) as usize;
+    if content.get(off..off.saturating_add(4)) != Some(b"PE\0\0") {
+        return Err(Error::InvalidPath);
+    }
+    let sha = crate::util::sha256(&content);
+    if sha.len() != 64 {
+        return Err(Error::Failed);
+    }
+    Ok((sha, file))
+}
+
+pub fn fingerprint(tool: Tool, exe: &str) -> Result<String, Error> {
+    inspect(tool, exe).map(|(sha, _)| sha)
+}
+
+fn verified(tool: Tool, exe: &str, sha256: &str) -> Result<(Command, File), Error> {
+    if sha256.is_empty() || exe.is_empty() {
+        return Err(Error::Unconfigured);
+    }
+    let (actual, guard) = inspect(tool, exe)?;
+    if !actual.eq_ignore_ascii_case(sha256) {
+        return Err(Error::Changed);
+    }
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(Path::new(exe).parent().ok_or(Error::InvalidPath)?).creation_flags(CREATE_NO_WINDOW.0);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Do not forward credentials or project-specific environment variables.
+    cmd.env_clear();
+    for key in [
+        "SystemRoot",
+        "windir",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "PROGRAMDATA",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "USERNAME",
+        "USERDOMAIN",
+        "COMPUTERNAME",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "PUBLIC",
+        "ALLUSERSPROFILE",
+        "OS",
+        "PROCESSOR_ARCHITECTURE",
+        "NUMBER_OF_PROCESSORS",
+        "COMSPEC",
+        "PATHEXT",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    if let Ok(win) = std::env::var("SystemRoot") {
+        cmd.env("PATH", format!(r"{win}\System32;{win}"));
+    }
+    Ok((cmd, guard))
+}
+
+/// No arguments. Let Argus manage its own single-instance behavior.
+pub fn launch_argus(exe: &str, sha256: &str) -> Result<(), Error> {
+    let _lock = ARGUS.try_lock().map_err(|_| Error::Busy)?;
+    let (mut cmd, _guard) = verified(Tool::Argus, exe, sha256)?;
+    let mut process = cmd.spawn().map_err(|_| Error::Failed)?;
+    std::thread::sleep(Duration::from_millis(250));
+    match process.try_wait() {
+        Ok(None) => Ok(()),
+        Ok(Some(status)) if status.success() => Ok(()),
+        _ => Err(Error::Failed),
+    }
+}
+
+fn check_window(exe: &str, required: bool) -> Result<(), Error> {
+    match unsafe { FindWindowW(w!("ArkeWindow"), None) } {
+        Ok(hwnd) => {
+            let owner = crate::util::process_path(crate::wins::pid(hwnd)).ok_or(Error::Unavailable)?;
+            if !owner.eq_ignore_ascii_case(exe) {
+                return Err(Error::Changed);
+            }
+            Ok(())
+        }
+        Err(_) if required => Err(Error::Unavailable),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Arke v1 only confirms acceptance, not that selection has completed.
+pub fn locate(exe: &str, sha256: &str, path: &str) -> Result<(), Error> {
+    let _lock = ARKE.try_lock().map_err(|_| Error::Busy)?;
+    let (cmd, _guard) = verified(Tool::Arke, exe, sha256)?;
+    check_window(exe, false)?;
+    check_path(path, false)?;
+    let request = json!({"v":1, "cmd":"open", "path":path, "new_tab":true});
+    let reply = request_api(cmd, request, Duration::from_secs(25))?;
+    if reply["ok"] != true {
+        return Err(Error::Failed);
+    }
+    Ok(())
+}
+
+fn search_request(root: &str, query: &str, kind: Kind) -> Result<Value, Error> {
+    if !local(root) || Query::project("", root, kind).empty() {
+        return Err(Error::InvalidPath);
+    }
+    let plain = query.trim();
+    if plain.len() > 512 || !plain.chars().any(char::is_alphanumeric) || !plain.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, ' ' | '.' | '-' | '_')) {
+        return Err(Error::UnsupportedQuery);
+    }
+    let mut name = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    let exts = match kind {
+        Kind::Excel => "xls;xlsx;xlsm;xlsb;xlt;xltx;xltm;csv",
+        Kind::Word => "doc;docx;docm;dot;dotx;dotm;rtf",
+        Kind::Image => "jpg;jpeg;png;gif;webp;tif;tiff;bmp;svg;ico;heic;heif;avif;jfif",
+        Kind::Pdf => "pdf",
+        Kind::All | Kind::Folder => "",
+    };
+    if !exts.is_empty() {
+        name = format!("{name} ext:{exts}");
+    }
+    let mut req = json!({"v":1,"cmd":"search","scope":"folder","path":root,"query":name,"limit":LIMIT});
+    if kind != Kind::All {
+        req["kind"] = if kind == Kind::Folder { "folder" } else { "file" }.into();
+    }
+    Ok(req)
+}
+
+pub fn search(exe: &str, sha256: &str, root: &str, query: &str, kind: Kind) -> Result<Search, Error> {
+    let _lock = ARKE.try_lock().map_err(|_| Error::Busy)?;
+    let request = search_request(root, query, kind)?;
+    let (cmd, _guard) = verified(Tool::Arke, exe, sha256)?;
+    check_window(exe, true)?;
+    if !check_path(root, true)? {
+        return Err(Error::InvalidPath);
+    }
+    let reply = request_api(cmd, request, Duration::from_secs(6))?;
+    validate_hits(&reply, root, query, kind)
+}
+
+/// Treat every response as untrusted. Match the folder by path components
+/// before probing any returned file. Never send an out-of-scope path to Windows.
+fn validate_hits(reply: &Value, root: &str, query: &str, kind: Kind) -> Result<Search, Error> {
+    let hits = reply["hits"].as_array().ok_or(Error::Failed)?;
+    let more = reply["more"].as_bool().ok_or(Error::Failed)?;
+    let total = reply.get("total").ok_or(Error::Failed)?;
+    if hits.len() > LIMIT || (!total.is_null() && total.as_u64().is_none_or(|n| n < hits.len() as u64 || (!more && n != hits.len() as u64))) {
+        return Err(Error::Failed);
+    }
+    let filter = Query::project(query, root, kind);
+    let mut out = Search { hits: Vec::new(), more };
+    let mut seen = HashSet::new();
+    for raw in hits {
+        let path = raw["path"].as_str().ok_or(Error::Failed)?;
+        let folder = raw["is_dir"].as_bool().ok_or(Error::Failed)?;
+        if !local(path) || !path.starts_with(root) || path.as_bytes().get(root.len()) != Some(&b'\\') {
+            continue;
+        }
+        let Some(name) = Path::new(path).file_name().and_then(|s| s.to_str()) else { continue };
+        let hit = Hit { name: name.into(), path: path.into(), folder };
+        if filter.score(&hit).is_none() || !seen.insert(path.to_lowercase()) {
+            continue;
+        }
+        if check_path(path, true) == Ok(folder) {
+            out.hits.push(hit);
+        }
+    }
+    Ok(out)
+}
+
+fn parse_reply(bytes: &[u8], success: bool) -> Result<Value, Error> {
+    if bytes.len() > MAX_REPLY {
+        return Err(Error::Failed);
+    }
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| Error::Failed)?;
+    if value["v"].as_u64() != Some(1) {
+        return Err(Error::Failed);
+    }
+    if value["error"]["code"] == "unavailable" {
+        return Err(Error::Unavailable);
+    }
+    if !success || value.get("error").is_some() {
+        return Err(Error::Failed);
+    }
+    Ok(value)
+}
+
+fn request_api(mut cmd: Command, req: Value, budget: Duration) -> Result<Value, Error> {
+    let body = serde_json::to_vec(&req).map_err(|_| Error::Failed)?;
+    let mut child = cmd.args(["--api", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|_| Error::Failed)?;
+    let result = exchange(&mut child, body, budget);
+    // Only the short-lived CLI we just spawned, never an existing UI process.
+    if result.is_err() && matches!(child.try_wait(), Ok(None)) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+fn exchange(child: &mut Child, request: Vec<u8>, budget: Duration) -> Result<Value, Error> {
+    let start = Instant::now();
+    let mut input = child.stdin.take().ok_or(Error::Failed)?;
+    let output = child.stdout.take().ok_or(Error::Failed)?;
+    // Both pipes may fill. Keep potentially blocking I/O away from the timer;
+    // don't wait for EOF after a complete line if a new GUI inherited a pipe.
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("Arke reply".into())
+        .spawn(move || {
+            let answer = (|| {
+                input.write_all(&request)?;
+                drop(input);
+                let mut line = Vec::new();
+                BufReader::new(output).take(MAX_REPLY as u64 + 1).read_until(b'\n', &mut line)?;
+                Ok::<_, std::io::Error>(line)
+            })();
+            let _ = tx.send(answer);
+        })
+        .map_err(|_| Error::Failed)?;
+    let line = match rx.recv_timeout(budget) {
+        Ok(Ok(line)) if line.len() <= MAX_REPLY => line,
+        Err(mpsc::RecvTimeoutError::Timeout) => return Err(Error::Timeout),
+        _ => return Err(Error::Failed),
+    };
+    loop {
+        if let Some(status) = child.try_wait().map_err(|_| Error::Failed)? {
+            return parse_reply(&line, status.success());
+        }
+        if start.elapsed() >= budget {
+            return Err(Error::Timeout);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod tests;

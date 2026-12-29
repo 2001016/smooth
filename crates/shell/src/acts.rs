@@ -5,6 +5,7 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use crate::workspace;
 use smooth_core::config::Island;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
@@ -12,6 +13,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
+use smooth_platform::bridge::{self, Tool};
 use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::RECT;
@@ -55,9 +57,12 @@ impl App {
                 let from = match &w {
                     What::Windows(_) => Some(at.from),
                     // Keep the original bar anchor when switching tabs, including unpinned metrics.
-                    What::Widget(Island::Cpu | Island::Memory | Island::Network) => {
-                        self.shown.panel.as_ref().filter(|p| p.monitor == at.monitor && matches!(p.what, What::Widget(Island::Cpu | Island::Memory | Island::Network))).map(|p| p.from)
-                    }
+                    What::Widget(Island::Cpu | Island::Memory | Island::Gpu | Island::Disk | Island::Network) => self
+                        .shown
+                        .panel
+                        .as_ref()
+                        .filter(|p| p.monitor == at.monitor && matches!(p.what, What::Widget(Island::Cpu | Island::Memory | Island::Gpu | Island::Disk | Island::Network)))
+                        .map(|p| p.from),
                     _ => None,
                 };
                 self.open(w, Some(at.monitor), from)
@@ -294,6 +299,72 @@ impl App {
             }
             Act::Field(f) => self.set_field(Some(f)),
             Act::Submit(f) => self.submit(f),
+            Act::QuickPreview(path) => {
+                self.close(false);
+                util::thread("local preview", move || smooth_platform::preview::show(&path));
+            }
+            Act::PinWorkspace(root) => {
+                if !workspace::pinned(&self.st.cfg.search, &root) && self.st.cfg.search.workspaces.len() >= 10 {
+                    self.say(tr("Workspaces"), tr("Unpin a workspace first."));
+                    return;
+                }
+                self.set(|c| workspace::pin(&mut c.search, root));
+                self.refresh_search();
+                self.dirty |= topic::VIEW | topic::SEARCH;
+            }
+            Act::ChooseGroup(group) => {
+                self.st.workspace.group = group;
+                self.focus = None;
+                self.set_field(Some(Field::Search));
+                self.edited(Field::Search);
+            }
+            Act::MarkFile(path, id) => {
+                if id != 0 && self.st.cfg.search.grouped_files.len() >= 512 && workspace::grouped(&self.st.cfg.search, &path) == 0 {
+                    self.say(tr("File group"), tr("Remove a saved file first."));
+                    return;
+                }
+                self.set(|c| workspace::mark(&mut c.search, path, id));
+                self.refresh_search();
+                self.dirty |= topic::VIEW | topic::SEARCH;
+            }
+            Act::BindTool(tool) => {
+                let link = self.link.clone();
+                util::thread("choose local program", move || {
+                    if let Some(path) = crate::pick::executable(tool == Tool::Arke) {
+                        let res = bridge::fingerprint(tool, &path).map(|sha256| smooth_core::config::LocalTool { path, sha256 });
+                        link.send(jobs::Msg::ToolBound(tool, res));
+                    }
+                });
+            }
+            Act::UnbindTool(tool) => {
+                self.set(|c| *workspace::binding(&mut c.search, tool) = Default::default());
+            }
+            Act::LocateArke(path) => {
+                let tool = self.st.cfg.search.arke.clone();
+                let link = self.link.clone();
+                util::thread("locate file", move || link.send(jobs::Msg::ToolOpened(Tool::Arke, bridge::locate(&tool.path, &tool.sha256, &path))));
+            }
+            Act::LaunchArgus => {
+                let tool = self.st.cfg.search.argus.clone();
+                let link = self.link.clone();
+                util::thread("open monitor", move || link.send(jobs::Msg::ToolOpened(Tool::Argus, bridge::launch_argus(&tool.path, &tool.sha256))));
+            }
+            Act::SearchArke => {
+                let Some(root) = self.st.within.last().map(|p| p.root.clone()) else { return };
+                let tool = self.st.cfg.search.arke.clone();
+                let q = self.st.draft(Field::Search).trim().to_owned();
+                if self.st.workspace.pending || !self.st.cfg.search.files || self.st.workspace.group.id() != 0 || !tool.configured() {
+                    return;
+                }
+                self.st.workspace.cancel();
+                self.st.workspace.pending = true;
+                let (link, kind, generation) = (self.link.clone(), self.st.file_kind, self.st.workspace.generation);
+                self.dirty |= topic::SEARCH;
+                util::thread("one project search", move || {
+                    let result = bridge::search(&tool.path, &tool.sha256, &root, &q, kind);
+                    link.send(jobs::Msg::ArkeHits(generation, result));
+                });
+            }
             Act::FileUsage(path) => {
                 self.close(false);
                 util::thread("file usage", move || smooth_platform::file_usage::show(&path));
@@ -303,6 +374,7 @@ impl App {
                     self.focus = None;
                     self.set_field(Some(Field::Search));
                     let previous = self.st.drafts.insert(Field::Search, TextBox::default()).unwrap_or_default();
+                    self.st.workspace.enter();
                     self.st.within.push(ProjectScope { root, previous, scope: self.st.scope, kind: self.st.file_kind });
                     self.st.file_kind = FileKind::All;
                     self.st.scope = Scope::All;
@@ -312,6 +384,7 @@ impl App {
             }
             Act::LeaveProject => {
                 if let Some(project) = self.st.within.pop() {
+                    self.st.workspace.leave();
                     self.to.files.leave_project();
                     self.focus = None;
                     self.set_field(Some(Field::Search));

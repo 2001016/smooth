@@ -91,9 +91,10 @@ fn detail(st: &State, i: Island) -> String {
     match i {
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
         Island::Cpu => percent(s.cpu),
+        Island::Gpu => s.gpus.iter().filter_map(|g| g.load).max_by(f32::total_cmp).map_or_else(|| tr("Not available").to_owned(), percent),
         Island::Disk => s.disks.first().map_or(String::new(), |d| match st.cfg.bar.disk {
             DiskShows::Free => format!("{}: {}", d.letter, tr("{} free").replace("{}", &bytes(d.free))),
-            DiskShows::Activity => format!("{}: {}", d.letter, tr("{} active").replace("{}", &percent(d.busy))),
+            DiskShows::Activity => format!("{}: {}", d.letter, d.io.map_or_else(|| tr("Not available").into(), |_| tr("{} active").replace("{}", &percent(d.busy)))),
         }),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::Ai => {
@@ -120,6 +121,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                         To::WeChat(pid) => Act::WeChat(*pid, t.until),
                         To::Thread(id) => Act::Agent(id.clone()),
                         To::Update => Act::Open(What::Update),
+                        To::Load(i) => Act::Open(What::Widget(*i)),
                     },
                 )
             }
@@ -134,6 +136,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         }),
         Island::Memory => w("Memory"),
         Island::Cpu => w("Processor"),
+        Island::Gpu => Some(("GPU".into(), Act::Toggle(What::Widget(i)))),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
@@ -344,6 +347,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 ui.p.timed_chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h, 1.6, load_color(&c, v), true);
             });
         }
+        Island::Gpu => {
+            let value = st.stats.gpus.iter().filter_map(|g| g.load).max_by(f32::total_cmp);
+            f.text("GPU", 12.5, 600, c.dim);
+            f.gap(7.);
+            f.sized(&value.map_or_else(|| "—".into(), percent), "88%", 13.0, 600, c.text);
+        }
         Island::Disk => {
             let d = st.stats.disks.first().cloned().unwrap_or_default();
             match st.cfg.bar.disk {
@@ -358,7 +367,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 DiskShows::Activity => {
                     gauge(f, d.busy, g::DISK);
                     f.gap(8.0);
-                    f.sized(&percent(d.busy), "88%", 13.0, 600, c.text);
+                    f.sized(&d.io.map_or_else(|| "—".into(), |_| percent(d.busy)), "88%", 13.0, 600, c.text);
                 }
             }
         }
@@ -792,6 +801,23 @@ mod tests {
         assert!(matches!(whole(&st, Island::ShowDesktop), Some((_, Act::ShowDesktop))));
     }
 
+    #[test]
+    fn active_load_pills_open_the_correct_panel_and_yield_to_wechat() {
+        use super::*;
+        use smooth_core::performance::Resource;
+        use std::time::{Duration, Instant};
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let until = Instant::now() + Duration::from_secs(10);
+        for (res, target) in [(Resource::Cpu, Island::Cpu), (Resource::Memory, Island::Memory), (Resource::Disk(2), Island::Disk)] {
+            st.toast = Some(Toast::load_alert(res, 97, until));
+            assert!(matches!(whole(&st,Island::Pill),Some((_,Act::Open(What::Widget(i)))) if i==target));
+            assert!(!st.toast.as_ref().unwrap().accepts_click(10, until, Instant::now()));
+        }
+        st.toast = Some(Toast::wechat(10, "Weixin".into(), until));
+        assert!(matches!(whole(&st, Island::Pill), Some((_, Act::WeChat(10, _)))));
+        assert!(!matches!(st.pill(), Pill::Idle | Pill::Media));
+    }
     #[test]
     fn codes_are_split_in_half() {
         assert_eq!(super::spaced("482913"), "482 913");

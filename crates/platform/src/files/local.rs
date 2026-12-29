@@ -1,19 +1,25 @@
-//! A lazy, in-memory catalog of ordinary local file and folder names.
+//! A local catalog of ordinary file and folder names with optional encrypted checkpoints.
 //! One worker owns the pages, observes name changes and ranks queries. No
 //! directory traversal or file reads run on the input thread.
+mod cache;
+mod journal;
+mod protect;
 mod query;
 mod read;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 mod watch;
 use super::Hit;
 use crate::Post;
+pub use cache::forget as forget_cache;
 use query::{Best, Page, Scope};
 pub use query::{Kind, Query};
 use read::{Readers, Task};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,24 +41,27 @@ enum Order {
 pub struct Search {
     tx: Sender<Order>,
     wake: Arc<Event>,
+    stopped: Arc<AtomicBool>,
 }
 
 impl Search {
-    /// Create only after the first local search. Resolve drives and folders on the worker.
-    pub fn start(projects: Vec<String>, post: Post<Batch>) -> Option<Self> {
-        Self::spawn(None, projects, post)
+    /// Start on app launch for cached searches, otherwise only on the first query.
+    pub fn start(projects: Vec<String>, remember: bool, post: Post<Batch>) -> Option<Self> {
+        Self::spawn(None, projects, remember, post)
     }
 
     /// An independent catalog for use when all-drive search is off.
     /// It only enumerates and watches the selected directory, never its siblings.
     pub fn project(root: String, post: Post<Batch>) -> Option<Self> {
-        Self::spawn(Some(PathBuf::from(root)), vec![], post)
+        Self::spawn(Some(PathBuf::from(root)), vec![], false, post)
     }
 
-    fn spawn(project: Option<PathBuf>, projects: Vec<String>, post: Post<Batch>) -> Option<Self> {
+    fn spawn(project: Option<PathBuf>, projects: Vec<String>, remember: bool, post: Post<Batch>) -> Option<Self> {
         let (tx, rx) = channel();
         let wake = Arc::new(Event::new(false).ok()?);
         let event = wake.clone();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let checkpoint = remember.then(|| stopped.clone());
         std::thread::Builder::new()
             .name("local names".into())
             .spawn(move || {
@@ -61,7 +70,7 @@ impl Search {
                 }
                 let roots: Vec<_> = crate::stats::fixed().into_iter().map(|d| PathBuf::from(format!("{d}:\\"))).collect();
                 if let Some(root) = project {
-                    run(rx, &event, Catalog::project(root, roots), post);
+                    run(rx, &event, Catalog::project(root, roots), post, None);
                     return;
                 }
                 let mut priority = vec![];
@@ -70,10 +79,10 @@ impl Search {
                     priority.push(home);
                 }
                 priority.extend(projects.into_iter().map(PathBuf::from));
-                run(rx, &event, Catalog::new(roots, priority), post);
+                run(rx, &event, Catalog::new(roots, priority), post, checkpoint);
             })
             .ok()?;
-        Some(Self { tx, wake })
+        Some(Self { tx, wake, stopped })
     }
 
     pub fn set(&self, text: Option<Arc<str>>) -> bool {
@@ -97,6 +106,7 @@ impl Search {
 
 impl Drop for Search {
     fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
         let _ = self.tx.send(Order::Stop);
         self.wake.signal();
     }
@@ -162,13 +172,14 @@ struct Catalog {
     dirty: HashSet<usize>,
     repair: VecDeque<usize>,
     invalid: HashSet<usize>,
+    modified: HashSet<usize>,
 }
 
 impl Catalog {
     fn new(roots: Vec<PathBuf>, priority: Vec<PathBuf>) -> Self {
         let nodes = (0..roots.len()).map(|i| Node::new(i, 0, true)).collect();
         let todo = (0..roots.len()).collect();
-        Self { roots, drives: None, priority, nodes, todo, later: VecDeque::new(), dirty: HashSet::new(), invalid: HashSet::new(), repair: VecDeque::new(), free: vec![] }
+        Self { roots, drives: None, priority, nodes, todo, later: VecDeque::new(), dirty: HashSet::new(), invalid: HashSet::new(), modified: HashSet::new(), repair: VecDeque::new(), free: vec![] }
     }
 
     fn project(root: PathBuf, drives: Vec<PathBuf>) -> Self {
@@ -177,6 +188,24 @@ impl Catalog {
         let mut catalog = Self::new(if valid { vec![root] } else { vec![] }, vec![]);
         catalog.drives = Some(drives);
         catalog
+    }
+
+    fn drive(&self, mut id: usize) -> usize {
+        while id >= self.roots.len() {
+            id = self.nodes[id].parent;
+        }
+        id
+    }
+
+    fn mark_changes(&mut self, drive: usize, dirs: &HashSet<u64>) {
+        if dirs.is_empty() {
+            return;
+        }
+        for (id, node) in self.nodes.iter().enumerate() {
+            if node.loaded && dirs.contains(&node.page.directory_id) && self.drive(id) == drive {
+                self.dirty.insert(id);
+            }
+        }
     }
 
     fn path(&self, mut id: usize) -> PathBuf {
@@ -242,11 +271,22 @@ impl Catalog {
             return false;
         }
         let old = std::mem::take(&mut self.nodes[id].page);
-        let mut keep: HashMap<_, _> = old.folders().collect();
+        let mut keep = HashMap::new();
+        if old.directory_id != 0 && old.directory_id != page.directory_id {
+            // A different directory can be recreated under exactly the same name.
+            for (_, child) in old.folders() {
+                self.discard(child);
+            }
+        } else {
+            keep.extend(old.folders());
+        }
         let priority = self.nodes[id].priority;
         page.link(|slot, name| {
             if let Some(child) = keep.remove(name) {
                 self.nodes[child].slot = slot;
+                if task.refresh && !repair && old.directory_id != 0 && self.nodes[child].loaded && self.nodes[child].page.directory_id == 0 {
+                    self.dirty.insert(child);
+                }
                 if repair && self.nodes[child].loaded {
                     self.repair.push_back(child);
                 }
@@ -276,6 +316,9 @@ impl Catalog {
             self.discard(removed);
         }
         let changed = old != page;
+        if changed {
+            self.modified.insert(self.drive(id));
+        }
         self.nodes[id].page = page;
         self.nodes[id].loaded = true;
         changed
@@ -363,13 +406,17 @@ impl Catalog {
     }
 }
 
-fn run(rx: Receiver<Order>, event: &Event, mut catalog: Catalog, post: Post<Batch>) {
-    let readers = Readers::new(catalog.drives.as_deref().unwrap_or(&catalog.roots));
+fn run(rx: Receiver<Order>, event: &Event, mut catalog: Catalog, post: Post<Batch>, checkpoint: Option<Arc<AtomicBool>>) {
+    let readers = Readers::new(catalog.drives.as_deref().unwrap_or(&catalog.roots), checkpoint.is_some());
     if readers.count == 0 {
         return;
     }
     let mut watches: Vec<_> = catalog.roots.iter().filter_map(|p| Watch::open(p).ok()).collect();
     let mut unwatched: Vec<_> = catalog.roots.iter().filter(|p| !watches.iter().any(|w| w.root == **p)).cloned().collect();
+    // Watch before sampling the journal so changes during loading cannot fall in a gap.
+    let mut cache = checkpoint.and_then(|stopped| cache::Cache::restore(&mut catalog, stopped));
+    let mut priming = cache.is_some();
+    let mut idle_at = None;
     let mut active = None;
     let mut next = Instant::now();
     let mut retry = Instant::now() + Duration::from_secs(15);
@@ -404,13 +451,25 @@ fn run(rx: Receiver<Order>, event: &Event, mut catalog: Catalog, post: Post<Batc
             }
         }
         let searching = active.is_some();
-        let building = catalog.building() || searching && !catalog.dirty.is_empty();
-        let changed = catalog.work(searching) && catalog.advance(searching, &readers);
-        let pending = catalog.building() || searching && !catalog.dirty.is_empty();
+        // Batch bursts of changes while Start is closed. No polling when idle.
+        let maintain = searching || priming || idle_at.is_some_and(|at| Instant::now() >= at);
+        let building = catalog.work(searching);
+        let changed = catalog.work(maintain) && catalog.advance(maintain, &readers);
+        let pending = catalog.work(searching);
         publish |= searching && (changed || building != pending);
         if let Some((q, text)) = &active {
             if publish && (Instant::now() >= next || building && !pending) {
-                let hits = catalog.results(q);
+                let mut hits = catalog.results(q);
+                // On a gap in the journal, only show cached paths which still
+                // exist and remain within our local, visible search boundary.
+                if pending && (!catalog.dirty.is_empty() || !catalog.invalid.is_empty() || !catalog.repair.is_empty()) {
+                    let windows = std::env::var_os("SystemRoot").map(PathBuf::from);
+                    hits.retain(|hit| {
+                        let path = Path::new(&hit.path);
+                        path.parent().is_some_and(|dir| allowed(dir, catalog.drives.as_deref().unwrap_or(&catalog.roots), windows.as_deref()))
+                            && std::fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & SKIP == 0 && m.is_dir() == hit.folder)
+                    });
+                }
                 if previous.as_ref() != Some(&hits) || was_pending != pending {
                     was_pending = pending;
                     post(Batch { query: text.clone(), hits: hits.clone(), pending });
@@ -420,10 +479,21 @@ fn run(rx: Receiver<Order>, event: &Event, mut catalog: Catalog, post: Post<Batc
                 publish = false;
             }
         }
-        let timeout = if catalog.work(searching) {
+        let mut save_at = None;
+        if let Some(cache) = &mut cache {
+            cache.checkpoint(&mut catalog);
+            if !catalog.work(true) {
+                priming = false;
+                idle_at = None;
+                save_at = cache.deadline(&catalog);
+            } else if !maintain {
+                idle_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(800));
+            }
+        }
+        let timeout = if catalog.work(maintain) {
             0
-        } else if publish {
-            next.saturating_duration_since(Instant::now()).as_millis() as u32 + 1
+        } else if let Some(at) = [publish.then_some(next), idle_at, save_at].into_iter().flatten().min() {
+            at.saturating_duration_since(Instant::now()).as_millis() as u32 + 1
         } else {
             INFINITE
         };
