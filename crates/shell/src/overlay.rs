@@ -340,7 +340,7 @@ impl Overlay {
     }
     /// The part of the monitor the bar needs, down to the edge: `left, top, right, bottom`.
     pub fn area(&self, st: &State) -> (i32, i32, i32, i32) {
-        let (m, h) = (&self.m, ((layout::STRIP + 4.0 - layout::MARGIN) * self.scale).round() as i32);
+        let (m, h) = (&self.m, (views::bar::PILL_H * self.scale).round() as i32);
         match st.cfg.bar.edge {
             Edge::Bottom => (m.x, m.y + m.h - h, m.x + m.w, m.y + m.h),
             Edge::Top => (m.x, m.y, m.x + m.w, m.y + h),
@@ -713,12 +713,18 @@ impl Overlay {
         slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
         slots.into_iter().find_map(|s| {
             let f = self.surface(s)?;
-            let below = || {
-                let What::Island(i) = f.what else { return None };
-                self.to_the_edge(st, i, f.rect).contains(x, y).then(|| ((x - f.rect.x).min(f.rect.w - 1.0), f.rect.h / 2.0))
-            };
-            let (lx, ly) = f.local(x, y).or_else(below)?;
-            Some((s, f.page.hit(lx, ly)))
+            let local = f.local(x, y);
+            if let Some(hit) = local.and_then(|(lx, ly)| f.page.hit(lx, ly)) {
+                return Some((s, Some(hit)));
+            }
+            // The outer pixel now lies inside the island but can still miss an inset icon.
+            if let What::Island(i) = f.what {
+                if self.to_the_edge(st, i, f.rect).contains(x, y) {
+                    let lx = (x - f.rect.x).min(f.rect.w - 1.0);
+                    return Some((s, f.page.hit(lx, f.rect.h / 2.0)));
+                }
+            }
+            local.map(|_| (s, None))
         })
     }
     pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {
