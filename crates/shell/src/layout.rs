@@ -21,6 +21,12 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
     items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
+    // Reserve only the resting pill when fitting and centring the row. A leading
+    // notification can then use the empty space on the left without displacing apps.
+    let notification = items.first_mut().filter(|p| p.kind == Island::Pill).and_then(|p| {
+        let base = bar::notification_base_width(st, sh)?;
+        Some(std::mem::replace(&mut p.w, base))
+    });
     // The apps take what the others leave.
     let n = st.tasks_on(ctx.monitor).len();
     loop {
@@ -58,6 +64,13 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
             Ordering::Greater => 0.0,
         };
         placed = grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
+    }
+    if let (Some(width), Some(p)) = (notification, placed.first_mut()) {
+        if p.kind == Island::Pill && !matches!(grown, Some((Island::Pill, _))) {
+            let right = p.x + p.w;
+            p.w = width.min(right - MARGIN).max(p.w);
+            p.x = right - p.w;
+        }
     }
     // Like everything next to a panel, it leaves when there is no room for both.
     placed.extend(corner.filter(|c| placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x)));
@@ -170,6 +183,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn leading_notifications_change_only_the_left_edge_even_when_apps_overflow() {
+        use crate::state::{Code, Toast};
+        let sh = shared();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        for (width, n) in [(3440.0 / 1.14, 4), (1280.0, 8), (900.0, 24), (640.0, 24)] {
+            let (mut ctx, mut st) = screen(width, 960.0);
+            st.cfg.bar.order = vec![Island::Pill, Island::Apps, Island::Tray, Island::Memory, Island::Status];
+            st.tasks = (0..n).map(|i| smooth_core::tasks::Task { id: format!("app{i}"), windows: vec![], pinned: true }).collect();
+            for edge in [Edge::Top, Edge::Bottom] {
+                st.cfg.bar.edge = edge;
+                let idle = islands(&st, &sh, &mut ctx, None);
+                let slots = ctx.apps;
+                let mut long = Toast::wechat(10, "Weixin".into(), until);
+                long.note.body = "A longer notification ".repeat(10);
+                for toast in [Some(Toast::wechat(10, "Weixin".into(), until)), Some(long), None] {
+                    st.toast = toast;
+                    if st.toast.is_none() {
+                        st.code = Some(Code { digits: "123456".into(), from: String::new(), copied: false, until });
+                    }
+                    let active = islands(&st, &sh, &mut ctx, None);
+                    assert_eq!(active[1..], idle[1..]);
+                    assert_eq!(ctx.apps, slots);
+                    let (a, b) = (idle[0].1, active[0].1);
+                    assert_eq!((a.right(), a.y, a.h), (b.right(), b.y, b.h));
+                    assert!(b.x >= MARGIN && b.x <= a.x);
+                    if width > 2000.0 {
+                        let natural = bar::size(&st, &sh, ctx, Island::Pill).0;
+                        assert_eq!(b.w, natural.max(a.w));
+                        if st.toast.is_some() {
+                            assert!(b.x < a.x);
+                        }
+                    }
+                }
+                st.code = None;
+                assert_eq!(islands(&st, &sh, &mut ctx, None), idle);
+            }
+        }
+    }
+
+    #[test]
+    fn a_notification_over_a_timer_preserves_the_timer_slot() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg.bar.order = vec![Island::Pill, Island::Apps, Island::Status];
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        st.timer = Some(crate::state::Timer { total: 600, ends: until, paused: None, focus: false });
+        let before = islands(&st, &sh, &mut ctx, None);
+        st.toast = Some(crate::state::Toast::wechat(10, "Weixin".into(), until));
+        let during = islands(&st, &sh, &mut ctx, None);
+        assert_eq!(before[1..], during[1..]);
+        assert_eq!(before[0].1.right(), during[0].1.right());
+        st.toast = None;
+        assert_eq!(islands(&st, &sh, &mut ctx, None), before);
     }
 
     #[test]

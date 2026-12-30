@@ -717,7 +717,22 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
-        } else if self.timer.is_some() {
+        } else {
+            self.ongoing_pill()
+        }
+    }
+
+    /// Content that would occupy the bar without a notification or one-time code.
+    pub fn pill_behind_notification(&self) -> Pill {
+        if self.shot.is_some_and(|s| s.until > Instant::now()) {
+            Pill::Shot
+        } else {
+            self.ongoing_pill()
+        }
+    }
+
+    fn ongoing_pill(&self) -> Pill {
+        if self.timer.is_some() {
             Pill::Timer
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media

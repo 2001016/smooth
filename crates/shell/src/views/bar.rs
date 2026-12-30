@@ -58,6 +58,17 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     island(&mut f, st, ctx, i);
     (f.x.ceil(), H)
 }
+
+/// Measure the underlying content with the same fonts and padding as the visible pill.
+pub fn notification_base_width(st: &State, sh: &Shared) -> Option<f32> {
+    if (st.toast.is_none() && st.code.is_none()) || !matches!(st.pill(), Pill::Toast | Pill::Code) {
+        return None;
+    }
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H };
+    pill(&mut f, st, st.pill_behind_notification());
+    Some(f.x.ceil())
+}
+
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let sh = ui.p.shared();
@@ -260,7 +271,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
     match i {
-        Island::Pill => return pill(f, st),
+        Island::Pill => return pill(f, st, st.pill()),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
@@ -557,9 +568,9 @@ fn pill_lines(r: Rect) -> (Rect, Rect) {
     (rect(r.x, y, r.w, 18.0), rect(r.x, y + 17.0, r.w, 16.0))
 }
 
-fn pill(f: &mut Flow, st: &State) {
+fn pill(f: &mut Flow, st: &State, content: Pill) {
     let c = f.c;
-    match st.pill() {
+    match content {
         Pill::Idle => {
             f.gap(18.0);
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
@@ -658,8 +669,19 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Toast => {
             let Some(Toast { note: n, preview, .. }) = &st.toast else { return };
-            f.gap(16.0);
-            if let Some(preview) = preview {
+            // Layout can limit the pill to the space left of the apps. Always reserve
+            // the dismiss button first, even when only the title will fit.
+            const DISMISS_GAP: f32 = 8.0;
+            const DISMISS_WIDTH: f32 = 30.0;
+            const END_PAD: f32 = 12.0;
+            let available = f.ui.as_ref().map(|ui| ui.p.area().w);
+            let compact = available.is_some_and(|w| w < 164.0);
+            let text_width = |x: f32, natural: f32| available.map_or(natural, |w| (w - x - DISMISS_GAP - DISMISS_WIDTH - END_PAD).max(1.0));
+            f.gap(if compact { 12.0 } else { 16.0 });
+            if compact {
+                let label = if n.title.is_empty() { &n.app } else { &n.title };
+                f.add(text_width(f.x, 0.0), |ui, r| ui.text(label, r, 12.5, 600, c.text));
+            } else if let Some(preview) = preview {
                 let lines = &preview.lines;
                 // The native unread count extends above the top-right corner.
                 // Scale that whole image, including its corners, into the fixed-height row.
@@ -672,7 +694,12 @@ fn pill(f: &mut Flow, st: &State) {
                 f.gap(10.0);
                 let height = H - 4.0;
                 let width = (height * lines.w as f32 / lines.h.max(1) as f32).round();
-                f.add(width.max(if preview.tray { 68.0 } else { 126.0 }), |ui, r| ui.p.image(lines, rect(r.x, r.cy() - height / 2.0, width, height), 0.0, 1.0));
+                let slot = text_width(f.x, width.max(if preview.tray { 68.0 } else { 126.0 }));
+                f.add(slot, |ui, r| {
+                    ui.p.clip(r);
+                    ui.p.image(lines, rect(r.x, r.cy() - height / 2.0, width, height), 0.0, 1.0);
+                    ui.p.unclip();
+                });
             } else {
                 f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
                     _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(30.0, 30.0)),
@@ -685,17 +712,17 @@ fn pill(f: &mut Flow, st: &State) {
                 let body = n.body.replace('\n', " · ");
                 let body = if body.is_empty() { &n.app } else { &body };
                 let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(body, 11.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
-                f.add(w, |ui, r| {
+                f.add(text_width(f.x, w), |ui, r| {
                     let (first, second) = pill_lines(r);
                     ui.text(title, first, 13.0, 600, c.text);
                     ui.text(body, second, 11.5, 400, c.dim);
                 });
             }
-            f.gap(8.0);
-            f.add(30.0, |ui, r| {
+            f.gap(DISMISS_GAP);
+            f.add(DISMISS_WIDTH, |ui, r| {
                 ui.icon_button(r.center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
             });
-            f.gap(12.0);
+            f.gap(END_PAD);
         }
         Pill::Shot => {
             let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st)?))) else { return };
@@ -723,6 +750,13 @@ fn pill(f: &mut Flow, st: &State) {
         }
         Pill::Code => {
             let Some(k) = &st.code else { return };
+            if let Some(ui) = &f.ui {
+                let area = ui.p.area();
+                if area.w < f.sh.measure(&spaced(&k.digits), 16.0, 600, None).0.ceil() + 88.0 {
+                    ui.center(&k.digits, area.inset(6.0, 0.0), 13.0, 600, c.text);
+                    return;
+                }
+            }
             f.gap(18.0);
             f.icon(g::KEY, 14.0, c.dim);
             f.gap(9.0);
