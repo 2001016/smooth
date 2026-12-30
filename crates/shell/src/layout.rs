@@ -10,8 +10,8 @@ use std::cmp::Ordering;
 
 pub const GAP: f32 = 8.0;
 pub const MARGIN: f32 = 8.0;
-/// The tallest resting island, with room for its hover lift on the window side only.
-pub const STRIP: f32 = bar::PILL_H + 4.0;
+/// The common resting height, with room for the hover lift on the window side only.
+pub const STRIP: f32 = bar::H + 4.0;
 
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
@@ -65,19 +65,18 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let place = |p: Placed<Island>| {
         let h = match grown {
             Some((i, s)) if i == p.kind => s.1,
-            _ if p.kind == Island::Pill => bar::pill_height(st),
             _ => bar::H,
         };
-        // Anchor each island's outer edge, including when a notification or panel grows inward.
+        // Anchor each island's outer edge, even when a panel grows inward.
         (p.kind, rect(p.x, if bottom { ctx.h - h } else { 0.0 }, p.w, h))
     };
     placed.into_iter().map(place).collect()
 }
 
-/// Keep the whole row clear, even when a notification makes the pill taller.
+/// Keep the whole row clear, including magnified apps.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
-    let inset = bar::pill_height(st) + gap;
+    let inset = bar::H + gap;
     let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
     let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
@@ -88,8 +87,7 @@ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
 /// A panel of size `s` that floats next to `from`, away from the edge.
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
     let x = (from.cx() - s.0 / 2.0).clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN));
-    let row_height = bar::pill_height(st);
-    let y = if st.cfg.bar.edge == Edge::Bottom { from.y.min(ctx.h - row_height) - gap - s.1 } else { from.bottom().max(row_height) + gap };
+    let y = if st.cfg.bar.edge == Edge::Bottom { from.y.min(ctx.h - bar::H) - gap - s.1 } else { from.bottom().max(bar::H) + gap };
     rect(x, y.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
 }
 /// A menu at a point: beside the pointer, or next to the bar, never off the screen.
@@ -165,6 +163,8 @@ mod tests {
                     assert_eq!(crate::surface::px(b, scale).bottom(), 1440.0);
                     assert_eq!(crate::surface::px(t, scale).y, 0.0);
                     if grown.is_none() {
+                        assert_eq!(b.h, bar::H);
+                        assert_eq!(bar::size(&st, &sh, ctx, i).1, bar::H);
                         assert!(b.h < STRIP && t.h < STRIP);
                     }
                 }
@@ -173,22 +173,28 @@ mod tests {
     }
 
     #[test]
-    fn notification_grows_inward_and_menus_clear_it() {
+    fn notifications_stay_level_with_apps_and_clear_of_menus() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1920.0, 1080.0);
         st.cfg.bar.magnify = false;
         let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        st.toast = Some(crate::state::Toast::load_alert(smooth_core::performance::Resource::Memory, 94, until));
-        for edge in [Edge::Bottom, Edge::Top] {
-            st.cfg.bar.edge = edge;
-            let row = islands(&st, &sh, &mut ctx, None);
-            let pill = row.iter().find(|p| p.0 == Island::Pill).unwrap().1;
-            let apps = row.iter().find(|p| p.0 == Island::Apps).unwrap().1;
-            assert!(pill.h > bar::PILL_H);
-            for menu in [above(&st, ctx, apps, (250.0, 180.0), 10.0), popover(&st, ctx, apps, (640.0, 480.0))] {
-                match edge {
-                    Edge::Bottom => assert_eq!((pill.bottom(), menu.bottom() + 10.0), (ctx.h, pill.y)),
-                    Edge::Top => assert_eq!((pill.y, menu.y - 10.0), (0.0, pill.bottom())),
+        let idle = bar::size(&st, &sh, ctx, Island::Pill);
+        for toast in [crate::state::Toast::load_alert(smooth_core::performance::Resource::Memory, 94, until), crate::state::Toast::wechat(10, "Weixin".into(), until)] {
+            st.toast = Some(toast);
+            let active = bar::size(&st, &sh, ctx, Island::Pill);
+            assert_eq!(active.1, idle.1);
+            assert!(active.0 > idle.0);
+            for edge in [Edge::Bottom, Edge::Top] {
+                st.cfg.bar.edge = edge;
+                let row = islands(&st, &sh, &mut ctx, None);
+                let pill = row.iter().find(|p| p.0 == Island::Pill).unwrap().1;
+                let apps = row.iter().find(|p| p.0 == Island::Apps).unwrap().1;
+                assert_eq!((pill.y, pill.h), (apps.y, apps.h));
+                for menu in [above(&st, ctx, apps, (250.0, 180.0), 10.0), popover(&st, ctx, apps, (640.0, 480.0))] {
+                    match edge {
+                        Edge::Bottom => assert_eq!((pill.bottom(), menu.bottom() + 10.0), (ctx.h, pill.y)),
+                        Edge::Top => assert_eq!((pill.y, menu.y - 10.0), (0.0, pill.bottom())),
+                    }
                 }
             }
         }
@@ -244,7 +250,7 @@ mod tests {
             let r = popover(&st, ctx, button, size);
             assert_eq!((r.w, r.h), size);
             assert_eq!(r.cx(), button.cx());
-            assert_eq!(r.bottom(), ctx.h - bar::PILL_H - 10.0);
+            assert_eq!(r.bottom(), ctx.h - bar::H - 10.0);
         }
     }
     #[test]

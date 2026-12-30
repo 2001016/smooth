@@ -12,7 +12,6 @@ use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
-pub const PILL_H: f32 = 46.0;
 pub const SLOT: f32 = 42.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -55,16 +54,9 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { H };
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H };
     island(&mut f, st, ctx, i);
-    (f.x.ceil(), h)
-}
-pub fn pill_height(st: &State) -> f32 {
-    match st.pill() {
-        Pill::Toast => 62.0,
-        _ => PILL_H,
-    }
+    (f.x.ceil(), H)
 }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
@@ -556,7 +548,13 @@ pub fn music_color(st: &State) -> Color {
 pub fn shot_place(st: &State) -> Option<Rect> {
     let p = st.stash.get(st.shot?.id)?.picture?;
     let w = (SHOT_H * p.w as f32 / p.h.max(1) as f32).clamp(SHOT_H, 64.0).round();
-    Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
+    Some(rect(SHOT_GAP, (H - SHOT_H) / 2.0, w, SHOT_H))
+}
+
+/// Centre two lines of text together within the same height as the other islands.
+fn pill_lines(r: Rect) -> (Rect, Rect) {
+    let y = (r.cy() - 16.5).floor();
+    (rect(r.x, y, r.w, 18.0), rect(r.x, y + 17.0, r.w, 16.0))
 }
 
 fn pill(f: &mut Flow, st: &State) {
@@ -590,8 +588,9 @@ fn pill(f: &mut Flow, st: &State) {
                 if n > 1 {
                     return ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text });
                 }
-                ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(doing(a.phase), rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
+                let (first, second) = pill_lines(r);
+                ui.text(&title, first, 13.0, 600, c.text);
+                ui.text(doing(a.phase), second, 11.5, 400, if waits { c.warn } else { c.dim });
             });
             f.gap(18.0);
         }
@@ -610,7 +609,8 @@ fn pill(f: &mut Flow, st: &State) {
             let shown = w.clamp(60.0, 210.0);
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0, 600);
-                let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
+                let (first, second) = pill_lines(r);
+                let (title, artist) = if t.artist.is_empty() { (r, None) } else { (first, Some(second)) };
                 let style = Ui::style(13.0, 600, c.text, Align::Left);
                 if full > r.w && st.cfg.look.marquee && st.look.animations {
                     ui.out.marquee = Some((title, t.title.clone(), style));
@@ -662,29 +662,33 @@ fn pill(f: &mut Flow, st: &State) {
             if let Some(preview) = preview {
                 let lines = &preview.lines;
                 // The native unread count extends above the top-right corner.
-                // Preserve it at its original size instead of clipping to a circle.
-                let (size, radius) = if preview.tray { (46.0, 0.0) } else { (38.0, 19.0) };
+                // Scale that whole image, including its corners, into the fixed-height row.
+                let (size, radius) = if preview.tray { (34.0, 0.0) } else { (30.0, 15.0) };
                 f.add(size, |ui, r| {
                     let pic = r.center(size, size);
                     ui.p.image(&preview.face, pic, radius, 1.0);
-                    ui.sender(n, rect(pic.right() - 12.0, pic.bottom() - 12.0, 16.0, 16.0));
+                    ui.sender(n, rect(pic.right() - 10.0, r.bottom() - 16.0, 14.0, 14.0));
                 });
-                f.gap(if preview.tray { 4.0 } else { 12.0 });
-                let width = (41.0 * lines.w as f32 / lines.h as f32).round();
-                f.add(width.max(if preview.tray { 68.0 } else { 126.0 }), |ui, r| ui.p.image(lines, rect(r.x, 11.0, width, 41.0), 0.0, 1.0));
+                f.gap(10.0);
+                let height = H - 4.0;
+                let width = (height * lines.w as f32 / lines.h.max(1) as f32).round();
+                f.add(width.max(if preview.tray { 68.0 } else { 126.0 }), |ui, r| ui.p.image(lines, rect(r.x, r.cy() - height / 2.0, width, height), 0.0, 1.0));
             } else {
                 f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
-                    _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
+                    _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(30.0, 30.0)),
                     Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
                     None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
                     None => ui.p.icon(g::BELL, r, 20.0, c.dim),
                 });
                 f.gap(13.0);
+                let title = if n.title.is_empty() { &n.app } else { &n.title };
                 let body = n.body.replace('\n', " · ");
-                let w = f.sh.measure(&n.title, 13.5, 600, None).0.max(f.sh.measure(&body, 12.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
+                let body = if body.is_empty() { &n.app } else { &body };
+                let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(body, 11.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
                 f.add(w, |ui, r| {
-                    ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, 11.0, r.w, 20.0), 13.5, 600, c.text);
-                    ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 31.0, r.w, 18.0), 12.5, 400, c.dim);
+                    let (first, second) = pill_lines(r);
+                    ui.text(title, first, 13.0, 600, c.text);
+                    ui.text(body, second, 11.5, 400, c.dim);
                 });
             }
             f.gap(8.0);
@@ -711,8 +715,9 @@ fn pill(f: &mut Flow, st: &State) {
             let (title, sub) = (tr("Screenshot"), tr("Drag it anywhere"));
             let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(sub, 11.5, 400, None).0).ceil() + 2.0;
             f.add(w, |ui, r| {
-                ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+                let (first, second) = pill_lines(r);
+                ui.text(title, first, 13.0, 600, c.text);
+                ui.text(sub, second, 11.5, 400, c.dim);
             });
             f.gap(20.0);
         }
