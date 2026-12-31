@@ -279,6 +279,9 @@ pub struct SearchCfg {
     pub arke: LocalTool,
     /// Only explicit opt-in may send file name searches to Arke in the background.
     pub auto_arke: bool,
+    pub follow_argus: bool,
+    pub recover_argus: bool,
+    pub stop_argus: bool,
     pub argus: LocalTool,
     pub engine: Engine,
     /// Optional local roots whose subfolders are searchable outside the Windows index.
@@ -427,6 +430,9 @@ impl Default for SearchCfg {
         Self {
             arke: Default::default(),
             auto_arke: false,
+            follow_argus: false,
+            recover_argus: true,
+            stop_argus: false,
             argus: Default::default(),
             workspaces: vec![],
             grouped_files: vec![],

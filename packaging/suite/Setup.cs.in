@@ -1,0 +1,96 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using System.Windows.Forms;
+using System.Linq;
+class Setup {
+ static string[] names={"Smooth","Arke","Argus"};
+ static string[] hashes={"@SMOOTH_SHA256@","76e37c4e9deba407470cc51fe8dad23609e622340f9c1f2379cfb150fdb2aa03","8f7a86405e7ac0cd9d9dcf28151a664c95ab430f9cb5025bc734effc5550e3e4"};
+ static string here=AppDomain.CurrentDomain.BaseDirectory;
+ static string rel(int i){return Path.Combine(names[i],names[i].ToLowerInvariant()+".exe");}
+ static void check(string f,int i){
+  using(var s=File.OpenRead(f))using(var h=SHA256.Create())
+   if(BitConverter.ToString(h.ComputeHash(s)).Replace("-","").ToLowerInvariant()!=hashes[i])
+    throw new Exception("SHA-256 mismatch: "+f);
+ }
+ static string quoted(string v){return "\""+v.Replace("\\","\\\\").Replace("\"","\\\"")+"\"";}
+ static string edit(string text,string section,string key,string value){
+  var heads=Regex.Matches(text,@"(?m)^\["+Regex.Escape(section)+@"\][ \t]*\r?$");
+  if(heads.Count==0)return text.TrimEnd()+"\r\n\r\n["+section+"]\r\n"+key+" = "+value+"\r\n";
+  if(heads.Count!=1)throw new Exception("Duplicate section");
+  int a=text.IndexOf('\n',heads[0].Index);if(a<0)return text+"\r\n"+key+" = "+value+"\r\n";
+  a++;int b=text.IndexOf("\n[",a-1,StringComparison.Ordinal);b=b<0?text.Length:b+1;
+  var rx=new Regex(@"(?m)^"+key+@"[ \t]*=[^\r\n]*");
+  string part=text.Substring(a,b-a),line=key+" = "+value;
+  if(rx.Matches(part).Count>1)throw new Exception("Duplicate field: "+key);
+  part=rx.IsMatch(part)?rx.Replace(part,m=>line):line+"\r\n"+part;
+  return text.Substring(0,a)+part+text.Substring(b);
+ }
+ [STAThread] static int Main(string[] args){
+  bool silent=args.Contains("--silent"),test=args.Contains("--test"),auto=args.Contains("--auto-arke");
+  try{
+   if(args.Except(new[]{"--silent","--test","--auto-arke","--no-start","--verify"}).Any())throw new Exception("Unknown argument.");
+   for(int i=0;i<3;i++)check(Path.Combine(here,rel(i)),i);
+   if(args.Contains("--verify"))return 0;
+   string local=test?Path.Combine(here,"TestProfile"):Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+   string dest=Path.Combine(local,"Programs","SmoothSuite","@VERSION@");
+   string menu=Path.Combine(test?local:Environment.GetFolderPath(Environment.SpecialFolder.Programs),"Smooth Suite");
+   string cfg=Path.Combine(local,"Smooth","Privacy","config.toml");
+   if(!test && !String.IsNullOrEmpty(Environment.GetEnvironmentVariable("SMOOTH_HOME")))throw new Exception("SMOOTH_HOME is set. Use the normal user profile.");
+   if(!test && Process.GetProcessesByName("smooth").Length>0)throw new Exception("请先退出 Smooth，再重新安装。");
+   if(!silent){
+    var answer=MessageBox.Show("安装 Smooth、Arke、Argus 并更新 Smooth 本地绑定。已有配置会先备份。Argus 将跟随 Smooth 在后台启动，设置中可关闭。是否同时开启 Arke 自动补查文件名？\n\n是：安装并开启自动补查\n否：安装并关闭自动补查\n取消：不安装","Smooth Suite",MessageBoxButtons.YesNoCancel);
+    if(answer==DialogResult.Cancel)return 2;
+    auto=answer==DialogResult.Yes;
+   }
+   bool existing=File.Exists(cfg);
+   string original=existing?File.ReadAllText(cfg,new UTF8Encoding(false,true)):"";
+   if(existing && (original.Contains("\"\"\"") || original.Contains("'''")))throw new Exception("Unsupported multiline settings.");
+   string text=existing?original:"[general]\r\nsize = \"large\"\r\nreplace_taskbar = true\r\n[look]\r\nglass = \"solid\"\r\n[bar]\r\nedge = \"bottom\"\r\norder = [\"pill\", \"apps\", \"tray\", \"memory\", \"status\"]\r\nfloating_panels = true\r\nreserve_space = true\r\nhide = \"never\"\r\nmagnify = false\r\nicon_size = 25.0\r\ntray_icon_size = 28.0\r\n";
+   text=edit(text,"search","follow_argus","true");
+   text=edit(text,"search","auto_arke",auto?"true":"false");
+   for(int i=1;i<3;i++){
+    string section="search."+names[i].ToLowerInvariant();
+    text=edit(text,section,"path",quoted(Path.Combine(dest,rel(i))));
+    text=edit(text,section,"sha256",quoted(hashes[i]));
+   }
+   for(int i=0;i<3;i++){
+    string target=Path.Combine(dest,rel(i));
+    Directory.CreateDirectory(Path.GetDirectoryName(target));
+    if(!File.Exists(target))File.Copy(Path.Combine(here,rel(i)),target);
+    check(target,i);
+   }
+   Directory.CreateDirectory(menu);
+   dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell",true));
+   for(int i=0;i<3;i++){
+    dynamic link=shell.CreateShortcut(Path.Combine(menu,names[i]+".lnk"));
+    link.TargetPath=Path.Combine(dest,rel(i));
+    link.WorkingDirectory=Path.Combine(dest,names[i]);link.Save();
+   }
+   Directory.CreateDirectory(Path.GetDirectoryName(cfg));
+   if(!existing||text!=original){
+    string id=Guid.NewGuid().ToString("N"),tmp=cfg+"."+id+".tmp";
+    File.WriteAllText(tmp,text,new UTF8Encoding(false));
+    if(existing){
+     if(File.ReadAllText(cfg)!=original)throw new Exception("Settings changed; retry.");
+     File.Replace(tmp,cfg,cfg+"."+id+".bak");
+    } else File.Move(tmp,cfg);
+   }
+   if(!test){
+    using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run",true)){
+     if(key!=null && key.GetValue("Smooth") is string){
+      string old=((string)key.GetValue("Smooth")).Trim().Trim('"');
+      if(Path.GetFileName(old).Equals("smooth.exe",StringComparison.OrdinalIgnoreCase))
+       key.SetValue("Smooth","\""+Path.Combine(dest,rel(0))+"\"");
+     }
+    }
+   }
+   if(!test && !args.Contains("--no-start"))Process.Start(new ProcessStartInfo(Path.Combine(dest,rel(0))){WorkingDirectory=Path.Combine(dest,names[0])});
+   if(!silent)MessageBox.Show("安装完成。开始菜单 → Smooth Suite。","Smooth Suite");
+   return 0;
+  }catch(Exception e){if(!silent)MessageBox.Show(e.Message,"Smooth Suite");else Console.Error.WriteLine(e.Message);return 1;}
+ }
+}

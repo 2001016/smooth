@@ -92,7 +92,7 @@ fn shortcuts(ui: &mut Ui, mut r: Rect) {
     let mut title = r.cut_top(22.);
     ui.p.icon(g::SPEED, title.cut_left(20.), 14., c.accent);
     title.cut_left(4.);
-    ui.text("Argus", title.cut_left(48.), 13., 600, c.text);
+    ui.text(smooth_platform::bridge::follow::status(), title.cut_left(136.), 13., 600, c.text);
     ui.p.fill(rect(title.x, title.cy(), title.w, 1.), 0., c.track);
     let labels = [tr("Performance details"), tr("Processes"), tr("Startup"), tr("Services"), tr("Network")];
     let pages = [ArgusPage::Performance, ArgusPage::Processes, ArgusPage::Startup, ArgusPage::Services, ArgusPage::Network];

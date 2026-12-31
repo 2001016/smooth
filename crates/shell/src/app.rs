@@ -173,6 +173,7 @@ pub struct Run {
 }
 
 pub struct App {
+    tools: os::bridge::follow::Worker,
     pub gfx: Rc<Gfx>,
     pub st: State,
     pub motion: Motion,
@@ -310,6 +311,7 @@ impl App {
             files,
         };
         let mut a = App {
+            tools: os::bridge::follow::Worker::new(&st.cfg.search, run.trial),
             gfx,
             st,
             motion: Motion::default(),
@@ -554,6 +556,8 @@ impl App {
                     250
                 } else if widget.is_some() {
                     1000
+                } else if os::bridge::follow::running() && !self.st.cfg.alerts.load_alerts {
+                    4000
                 } else {
                     2000
                 },
@@ -2623,6 +2627,9 @@ impl App {
             self.st.weather = None;
             self.st.towns.clear();
             self.later(Tick::Weather, 0);
+        }
+        if was.search != now.search {
+            self.tools.update(&now.search);
         }
         if was.search.arke != now.search.arke || was.search.auto_arke != now.search.auto_arke || was.search.workspaces != now.search.workspaces {
             self.schedule_files();

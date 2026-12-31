@@ -1,5 +1,6 @@
 //! Local integrations run only on workers. File searches can also follow a
 //! settled query when explicitly enabled. No shell, downloads or query logs.
+pub mod follow;
 use crate::files::local::{Kind, Query};
 use crate::files::Hit;
 use serde_json::{json, Value};
@@ -391,8 +392,11 @@ pub fn search(exe: &str, sha256: &str, root: &str, query: &str, kind: Kind) -> R
 
 /// A portable Arke can serve requests without a window. Check the executable
 /// in our own logon session before sending a name through its versioned CLI.
-/// Only read paths for processes called arke.exe. No data from their windows.
+/// Only read paths for processes with a matching executable name. No data from their windows.
 fn resident(exe: &str) -> Result<bool, Error> {
+    resident_tool(exe, "arke.exe")
+}
+fn resident_tool(exe: &str, name: &str) -> Result<bool, Error> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::{Diagnostics::ToolHelp::*, RemoteDesktop::ProcessIdToSessionId};
     // SAFETY: the snapshot handle lives through enumeration, the entry and
@@ -407,7 +411,7 @@ fn resident(exe: &str) -> Result<bool, Error> {
         while next.is_ok() {
             let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
             let mut session = 0;
-            if len == 8 && String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case("arke.exe") && ProcessIdToSessionId(entry.th32ProcessID, &mut session).is_ok() && session == ours {
+            if len == name.len() && String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case(name) && ProcessIdToSessionId(entry.th32ProcessID, &mut session).is_ok() && session == ours {
                 if !crate::util::process_path(entry.th32ProcessID).is_some_and(|path| path.eq_ignore_ascii_case(exe)) {
                     found = Err(Error::Changed);
                     break;

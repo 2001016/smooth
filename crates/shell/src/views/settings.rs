@@ -355,6 +355,11 @@ fn rows(l: &mut List, p: Page) {
                     if tool == Tool::Arke {
                         l.toggle(tr("Search automatically with Arke"), "", cfg.search.auto_arke, |c| c.search.auto_arke ^= true);
                         l.note(tr("After a short pause, Arke searches file names in configured projects, pinned workspaces or the current folder in the background. It may start without a window."));
+                    } else {
+                        l.toggle("Argus 跟随 Smooth 后台启动", "已有实例时不重复启动", cfg.search.follow_argus, |c| c.search.follow_argus ^= true);
+                        l.toggle("Argus 崩溃后恢复", "最多重试三次，手动退出后不重启", cfg.search.recover_argus, |c| c.search.recover_argus ^= true);
+                        l.toggle("退出 Smooth 时关闭 Argus", "仅关闭本次由 Smooth 启动的实例", cfg.search.stop_argus, |c| c.search.stop_argus ^= true);
+                        l.note(smooth_platform::bridge::follow::status());
                     }
                 }
             }

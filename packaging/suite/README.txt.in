@@ -1,0 +1,20 @@
+Smooth Suite | Windows 11 x64 | 0.6.0-@VERSION@
+
+先将整个 ZIP 解压到一个新文件夹。退出正在运行的 Smooth，使用普通用户权限双击 Setup.exe。
+选择“是”安装三款程序并开启 Arke 自动补查文件名，选择“否”安装并绑定但关闭自动补查。
+安装后从开始菜单的 Smooth Suite 文件夹打开各程序。Argus 跟随 Smooth 隐藏启动，手动退出后不会立即重启。设置中可关闭跟随或开启随 Smooth 退出。已存在的 Smooth 登录启动项会更新路径。开启自动补查时会尝试后台启动 Arke。首次运行可能需要完成工具自身的初始设置，桌面应用依赖 Windows WebView2 运行环境。
+本包不替换 Windows 文件夹打开方式，不修改 Win+E，不启用管理员模式。未包含个人配置、聊天记录或文件索引。
+首次配置 Smooth 会启用底部实色任务栏。原有配置保留其他设置，更新搜索绑定前在同目录创建 .bak 备份。新电脑需要自行配置项目目录。
+程序路径为当前用户的 %LOCALAPPDATA%\Programs\SmoothSuite\@VERSION@
+配置路径为 %LOCALAPPDATA%\Smooth\Privacy\config.toml
+卸载套件时先退出三个程序，清除或还原 Smooth 工具绑定，删除上述版本目录及开始菜单的 Smooth Suite 快捷方式。个人数据目录单独保留。
+
+AI 安装说明：核对整个 ZIP 的 SHA-256 后，在解压目录运行 Setup.exe，参数为 --silent --auto-arke --no-start，等待进程退出并检查返回值。0 表示成功，1 表示失败，2 表示取消。省略 --auto-arke 会关闭自动补查，省略 --no-start 会启动 Smooth。
+安装后核验开始菜单三个快捷方式、配置中的两个路径和文件 SHA-256。不要修改系统默认文件管理器或其他权限。
+
+Smooth Privacy 基于 2001016/smooth @VERSION@，GPL-3.0-only。Setup.cs 和 Setup.exe 同为 GPL-3.0-only。
+用 Windows .NET Framework 4.x 自带的 csc.exe /target:winexe /platform:x64 /optimize+ /out:Setup.exe Setup.cs 可重建安装器。
+Arke 0.15.2 原版 https://github.com/Koimsurai/Arke/releases/tag/v0.15.2
+Copyright (C) 2026 Koimsurai. AGPL-3.0-only，附加条款见 Arke/NOTICE。
+Argus 0.10.0 原版 https://github.com/Ray-lea/Argus/releases/tag/v0.10.0
+AGPL-3.0-or-later。各项目的对应源码、许可和第三方声明在各自目录中。本组合包为个人制作，未经代码签名。
